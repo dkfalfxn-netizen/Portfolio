@@ -22,6 +22,7 @@ export function LivePriceCell({
   previousClose,
   krwLine,
   marketState,
+  dayMarket,
 }: {
   currency: "USD" | "EUR" | "KRW";
   price: number;
@@ -29,8 +30,10 @@ export function LivePriceCell({
   /** USD/EUR 종목일 때 원화 환산 한 줄 (선택) */
   krwLine?: string;
   marketState?: MarketState;
+  /** KIS 데이장(주간거래) 가격 표시 중이면 true — 야후 세션 라벨 대신 "데이장" */
+  dayMarket?: boolean;
 }) {
-  const sessionLabel = marketStateLabel(marketState ?? null);
+  const sessionLabel = dayMarket ? "데이장" : marketStateLabel(marketState ?? null);
   const hasDay = previousClose != null && previousClose > 0;
   const change = hasDay ? price - previousClose! : null;
   const changePct = hasDay && change != null ? (change / previousClose!) * 100 : null;

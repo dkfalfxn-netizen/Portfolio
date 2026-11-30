@@ -50,7 +50,7 @@ export type HoldingsSectionProps = {
   pendingConfirm: { type: "edit" | "delete"; rowIndex: number; position: Position; } | null;
   pendingSaveConfirm: boolean;
   positions: Position[];
-  positionsByOwnerForTab: { ownerName: string; items: { sourceIndex: number; currentPrice: number; previousClose: number | null; pnl: number; valueKrw: number; costKrw: number; purchaseFxUsed: number; pnlUsdPct: number | null; pnlEurPct: number | null; pnlKrwEquityPct: number | null; marketState: "REGULAR" | "PRE" | "POST" | "POSTPOST" | "PREPRE" | "CLOSED" | null; symbol: string; name: string; quantity: number; avgPrice: number; currency: "USD" | "EUR" | "KRW"; purchaseUsdKrw?: number; purchaseEurKrw?: number; purchaseDate?: string; purchaseFxPending?: boolean; purchaseFxAtAdd?: number; accountType: "\uD574\uC678\uC8FC\uC2DD" | "\uAD6D\uB0B4\uC8FC\uC2DD"; accountName: string; owner: OwnerName; chartGroup?: string; }[]; sectionStockValue: number; sectionStockCost: number; sectionCashKrw: number; sectionTotal: number; sectionCostBasis: number; sectionPnL: number; sectionPnLPct: number; cashUsd: number; cashKrw: number; }[];
+  positionsByOwnerForTab: { ownerName: string; items: { sourceIndex: number; currentPrice: number; previousClose: number | null; pnl: number; valueKrw: number; costKrw: number; purchaseFxUsed: number; pnlUsdPct: number | null; pnlEurPct: number | null; pnlKrwEquityPct: number | null; marketState: "REGULAR" | "PRE" | "POST" | "POSTPOST" | "PREPRE" | "CLOSED" | null; isDayMarket?: boolean; symbol: string; name: string; quantity: number; avgPrice: number; currency: "USD" | "EUR" | "KRW"; purchaseUsdKrw?: number; purchaseEurKrw?: number; purchaseDate?: string; purchaseFxPending?: boolean; purchaseFxAtAdd?: number; accountType: "\uD574\uC678\uC8FC\uC2DD" | "\uAD6D\uB0B4\uC8FC\uC2DD"; accountName: string; owner: OwnerName; chartGroup?: string; }[]; sectionStockValue: number; sectionStockCost: number; sectionCashKrw: number; sectionTotal: number; sectionCostBasis: number; sectionPnL: number; sectionPnLPct: number; cashUsd: number; cashKrw: number; }[];
   reorderHoldingsDrag: (owner: string, e: DragEndEvent) => void;
   saveAlertThresholdsForOwner: (ownerName: string) => Promise<void>;
   saveEditRow: () => void;
@@ -677,6 +677,7 @@ export function HoldingsSection({
                               price={position.currentPrice}
                               previousClose={position.previousClose}
                               marketState={position.marketState}
+                              dayMarket={position.isDayMarket}
                               krwLine={
                                 position.currency === "USD"
                                   ? `₩${fmtInt(

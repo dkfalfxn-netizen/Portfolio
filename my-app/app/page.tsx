@@ -52,7 +52,7 @@ import {
 } from "@/lib/alert-thresholds";
 import { todayKST, yesterdayKST } from "@/lib/date-utils";
 import { useStockSplits } from "@/lib/use-stock-splits";
-import { chooseUsLiveSource } from "@/lib/live-price";
+import { chooseUsLiveSource, isBlueOceanOvernightOpen } from "@/lib/live-price";
 import { stampKnownSplits } from "@/lib/stock-splits";
 import { SplitNoticeBanner } from "@/components/split-notice-banner";
 
@@ -1074,6 +1074,8 @@ export default function Home() {
         kisPrice: daytimePrice,
       });
       const usingDaytime = liveSource === "kis";
+      /** 데이장(BlueOcean, 20:00~04:00 ET = 한국 낮) KIS 가격 사용 중 — 미국 일요일 밤(=한국 월요일 낮)도 포함 */
+      const isDayMarket = usingDaytime && isBlueOceanOvernightOpen();
       const livePrice = usingDaytime ? daytimePrice : q?.price;
       // 주간거래 가격을 쓸 땐 전일대비·등락률도 KIS 전일종가(base) 기준으로 계산해야 가격과 %가 일치.
       const yahooPrevClose =
@@ -1085,7 +1087,8 @@ export default function Home() {
       const rawPreviousClose = usingDaytime ? (daytimePrevClose ?? yahooPrevClose) : yahooPrevClose;
       /** 전일 대비 등락은 "그 종목의 시장" 영업일에만 표시 (국내=한국장, 해외=미국장) */
       const previousClose =
-        rawPreviousClose !== null && shouldShowDailyChangeForCurrency(position.currency)
+        rawPreviousClose !== null &&
+        (isDayMarket || shouldShowDailyChangeForCurrency(position.currency))
           ? rawPreviousClose
           : null;
       const currentPrice = livePrice ?? position.currentPrice;
@@ -1126,6 +1129,7 @@ export default function Home() {
         pnlEurPct,
         pnlKrwEquityPct,
         marketState: q?.marketState ?? null,
+        isDayMarket,
       };
     });
   }, [positions, marketQuery.data, usdKrw, eurKrw, daytimeQuotes]);

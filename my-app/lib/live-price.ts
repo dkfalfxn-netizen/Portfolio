@@ -40,12 +40,14 @@ export function chooseUsLiveSource(args: {
   now?: Date;
 }): LivePriceSource {
   const { yahooPrice, yahooState, kisPrice, now } = args;
+  // 데이장(BlueOcean) 시간(20:00~04:00 ET)은 실제 프리·애프터와 겹치지 않는다.
+  // 야후 marketState가 직전 세션 기준(POST 등)으로 남아 있어도 KIS 데이장가를 우선한다.
+  if (isBlueOceanOvernightOpen(now) && valid(kisPrice)) return "kis";
   // 정규장: 기존대로 KIS 우선
   if (yahooState === "REGULAR" && valid(kisPrice)) return "kis";
   // 프리/애프터: 야후(시간외 체결가) 우선
   if ((yahooState === "PRE" || yahooState === "POST") && valid(yahooPrice)) return "yahoo";
-  // 그 외(야간·새벽·주말·휴장·상태 불명): BlueOcean 이 열려 있을 때만 KIS, 닫혀 있으면 야후의 마지막 체결가
-  if (isBlueOceanOvernightOpen(now) && valid(kisPrice)) return "kis";
+  // 그 외(주말·휴장·상태 불명, 데이장 닫힘): 야후의 마지막 체결가
   if (valid(yahooPrice)) return "yahoo";
   if (valid(kisPrice)) return "kis";
   return "none";

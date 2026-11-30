@@ -1,3 +1,4 @@
+import { isBlueOceanOvernightOpen } from "@/lib/live-price";
 import { CashByOwner } from "@/lib/portfolio-positions";
 import { HoldingsSortMode, parseCashPair } from "@/lib/portfolio-storage";
 import { BUY_JOURNAL_MAX, BuyJournalEntry, OWNER_NAMES_STORAGE_KEY, OwnerName, Position, STORAGE_KEY, SellLogEntry } from "@/lib/portfolio-types";
@@ -196,6 +197,8 @@ export function isUsTradingDayPollWindow(now: Date = new Date()): boolean {
     timeZone: "America/New_York",
     weekday: "short",
   }).format(now);
+  // 일요일 20:00 ET~(=한국 월요일 낮) 데이장도 포함 — 빠지면 월요일 데이장 가격이 반영되지 않는다.
+  if (isBlueOceanOvernightOpen(now)) return true;
   return wd !== "Sat" && wd !== "Sun";
 }
 
