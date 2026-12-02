@@ -1750,6 +1750,21 @@ export default function Home() {
     [allocationByOwner, ownerNames],
   );
 
+  /** 보유자별 일별 총평가액 추이(최근 30일 스냅샷 + 오늘 라이브 값) — 오늘 수익 요약 카드 스파크라인 */
+  const ownerTrendSeries = useCallback(
+    (ownerName: string, liveTotal: number | undefined) => {
+      const today = todayKST();
+      const pts = [...dailySnapshots]
+        .filter((s) => s.date < today && typeof s.ownerValues?.[ownerName] === "number" && s.ownerValues[ownerName]! > 0)
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .slice(-29)
+        .map((s) => ({ date: s.date, value: s.ownerValues[ownerName]! }));
+      if (typeof liveTotal === "number" && liveTotal > 0) pts.push({ date: today, value: liveTotal });
+      return pts;
+    },
+    [dailySnapshots],
+  );
+
   const ownerGroupDailySummaryForGrid = useMemo(
     () => sortPortfolioGridRows(ownerGroupDailySummary, ownerNames),
     [ownerGroupDailySummary, ownerNames],
@@ -4088,6 +4103,7 @@ export default function Home() {
                       ...o,
                       sectionPnL: pos?.sectionPnL ?? 0,
                       sectionPnLPct: pos?.sectionPnLPct ?? 0,
+                      trend: ownerTrendSeries(o.ownerName, pos?.sectionTotal),
                     };
                   })}
                   onReorder={handleReorderOwners}

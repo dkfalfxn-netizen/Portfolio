@@ -805,6 +805,8 @@ export type OwnerDailyPortfolioSummary = {
   sectionPnL?: number;
   /** 누적 평가손익률 (%) */
   sectionPnLPct?: number;
+  /** 일별 총평가액 추이(오래된 순, 마지막 = 오늘 라이브) — 헤더 스파크라인용 */
+  trend?: { date: string; value: number }[];
   groups: {
     label: string;
     dailyChangeKrw: number;
@@ -875,6 +877,45 @@ function GroupLabelWithTooltip({
   );
 }
 
+/** 보유자 카드 헤더용 일별 자산 추이 스파크라인 (상승 빨강·하락 파랑, 시작값 기준 점선) */
+function OwnerTrendSparkline({ points }: { points: { date: string; value: number }[] }) {
+  const valid = points.filter((p) => Number.isFinite(p.value) && p.value > 0);
+  if (valid.length < 2) return null;
+  const W = 120;
+  const H = 30;
+  const PAD = 2;
+  const vals = valid.map((p) => p.value);
+  const min = Math.min(...vals);
+  const max = Math.max(...vals);
+  const span = max - min || 1;
+  const x = (i: number) => PAD + (i / (valid.length - 1)) * (W - PAD * 2);
+  const y = (v: number) => PAD + (1 - (v - min) / span) * (H - PAD * 2);
+  const d = valid.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
+  const first = vals[0]!;
+  const last = vals[vals.length - 1]!;
+  const diff = last - first;
+  const pct = first > 0 ? (diff / first) * 100 : 0;
+  const stroke = diff > 0 ? "#f87171" : diff < 0 ? "#60a5fa" : "#a1a1aa";
+  const baseY = y(first);
+  const title = `${valid[0]!.date} ~ ${valid[valid.length - 1]!.date} (${valid.length}일)\n${
+    diff > 0 ? "+" : ""
+  }₩${fmtInt(Math.round(diff))} (${pct > 0 ? "+" : ""}${pct.toFixed(1)}%)\n최저 ₩${fmtInt(Math.round(min))} · 최고 ₩${fmtInt(Math.round(max))}`;
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      preserveAspectRatio="none"
+      className="h-[30px] w-full max-w-[140px] shrink"
+      role="img"
+      aria-label="일별 자산 추이"
+    >
+      <title>{title}</title>
+      <line x1={PAD} x2={W - PAD} y1={baseY} y2={baseY} stroke="#52525b" strokeWidth={0.6} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+      <path d={d} fill="none" stroke={stroke} strokeWidth={1.4} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+      <circle cx={x(valid.length - 1)} cy={y(last)} r={1.6} fill={stroke} />
+    </svg>
+  );
+}
+
 function SortableOwnerProfitCard({
   owner,
   krwTone,
@@ -900,33 +941,40 @@ function SortableOwnerProfitCard({
       className="rounded-lg border border-white/[0.07] bg-zinc-950/35 px-2 py-1.5"
     >
       {/* 보유자 합계 헤더 */}
-      <div className="mb-1 border-b border-white/[0.06] pb-1">
-        <div className="flex items-center gap-1">
-          {draggable && (
-            <button
-              type="button"
-              className="touch-none -ml-1 shrink-0 cursor-grab rounded bg-white/[0.06] p-0.5 text-zinc-300 hover:bg-white/15 hover:text-white active:cursor-grabbing"
-              title="여기를 잡고 드래그해서 순서 변경"
-              aria-label={`${owner.ownerName} 순서 변경`}
-              {...attributes}
-              {...listeners}
-            >
-              <GripVertical className="h-4 w-4" />
-            </button>
-          )}
-          <span className="block text-[11px] font-semibold text-zinc-200">{owner.ownerName}</span>
-        </div>
-        <div className={`flex flex-wrap items-baseline gap-x-1 text-[11px] tabular-nums ${krwTone(owner.totalDailyKrw)}`}>
-          <span className="font-bold">
-            {owner.totalDailyKrw > 0 ? "+" : ""}₩{fmtInt(owner.totalDailyKrw)}
-          </span>
-          {owner.totalDailyPct !== null && owner.totalDailyKrw !== 0 && (
-            <span className="font-semibold">
-              ({owner.totalDailyPct > 0 ? "+" : ""}
-              {owner.totalDailyPct.toFixed(1)}%)
+      <div className="mb-1 flex items-center gap-2 border-b border-white/[0.06] pb-1">
+        <div className="min-w-0 shrink-0">
+          <div className="flex items-center gap-1">
+            {draggable && (
+              <button
+                type="button"
+                className="touch-none -ml-1 shrink-0 cursor-grab rounded bg-white/[0.06] p-0.5 text-zinc-300 hover:bg-white/15 hover:text-white active:cursor-grabbing"
+                title="여기를 잡고 드래그해서 순서 변경"
+                aria-label={`${owner.ownerName} 순서 변경`}
+                {...attributes}
+                {...listeners}
+              >
+                <GripVertical className="h-4 w-4" />
+              </button>
+            )}
+            <span className="block text-[11px] font-semibold text-zinc-200">{owner.ownerName}</span>
+          </div>
+          <div className={`flex flex-wrap items-baseline gap-x-1 text-[11px] tabular-nums ${krwTone(owner.totalDailyKrw)}`}>
+            <span className="font-bold">
+              {owner.totalDailyKrw > 0 ? "+" : ""}₩{fmtInt(owner.totalDailyKrw)}
             </span>
-          )}
+            {owner.totalDailyPct !== null && owner.totalDailyKrw !== 0 && (
+              <span className="font-semibold">
+                ({owner.totalDailyPct > 0 ? "+" : ""}
+                {owner.totalDailyPct.toFixed(1)}%)
+              </span>
+            )}
+          </div>
         </div>
+        {owner.trend && owner.trend.length >= 2 && (
+          <div className="flex min-w-0 flex-1 justify-end">
+            <OwnerTrendSparkline points={owner.trend} />
+          </div>
+        )}
       </div>
 
       {/* 그룹별 행 */}
