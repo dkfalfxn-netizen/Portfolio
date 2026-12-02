@@ -1874,6 +1874,9 @@ export default function Home() {
     return acc;
   }, [buyJournal, sellLog]);
 
+  /** 크론 누락일 채우기(onlyIfMissing) 시도 날짜 — 페이지 세션당 하루 1회 */
+  const fillMissingSnapshotTriedRef = useRef<string | null>(null);
+
   // 시세 로드 완료 후 오늘 스냅샷 자동 저장 (하루 1회 로컬 + 서버)
   useEffect(() => {
     if (!isHydrated) return;
@@ -1992,6 +1995,17 @@ export default function Home() {
         // ※ 어제(이전 날짜) 스냅샷은 클라이언트가 push하지 않는다.
         //   서버 크론(/api/cron/daily-snapshot, KST 16·17시)이 매일 그날의 실제값을 기록하므로,
         //   클라이언트가 "현재 포지션 × 전일 종가"로 재계산해 덮어쓰면 과거 실제값이 훼손된다.
+      } else if (key.length >= 8 && nowKstHour >= 18 && fillMissingSnapshotTriedRef.current !== today) {
+        // 크론이 시세 실패로 오늘 기록을 보류했을 때(텔레그램 알림) 대시보드를 열면 빈 날만 채운다.
+        // onlyIfMissing: 서버에 오늘 기록이 이미 있으면 덮어쓰지 않음 → 정상 크론 값은 보존.
+        fillMissingSnapshotTriedRef.current = today;
+        void fetch("/api/snapshot", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sync_key: key, date: today, ownerValues, breakdownValues, totalValue, onlyIfMissing: true }),
+        }).catch(() => {
+          fillMissingSnapshotTriedRef.current = null;
+        });
       }
     } catch {}
   }, [positionsByOwner, isHydrated, usdKrw, eurKrw]);

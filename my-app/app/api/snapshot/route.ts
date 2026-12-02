@@ -42,6 +42,8 @@ async function calcOwnerValues(
   stalePriceOwners: string[];
   /** 환율 조회 실패로 폴백 상수(1400/1500)를 써서 평가액이 왜곡됐는지 — 보유 통화가 있을 때만 true */
   fxFallbackUsed: boolean;
+  /** KIS·Yahoo 모두 시세를 못 받은 미국(USD) 종목 — 있으면 마지막 저장가로 계산된 것 */
+  usPriceMissing: string[];
 }> {
   const symbols = [...new Set(positions.map((p) => p.symbol))];
   const { quotes, usdKrw: fetchedUsd, eurKrw: fetchedEur } = await fetchPrices(symbols);
@@ -59,6 +61,14 @@ async function calcOwnerValues(
       /* KIS 실패 시 Yahoo 값(없으면 currentPrice) 유지 */
     }
   }
+
+  const usPriceMissing = [
+    ...new Set(
+      positions
+        .filter((p) => p.currency === "USD" && p.quantity > 0 && !(typeof quotes[p.symbol]?.price === "number" && quotes[p.symbol]!.price! > 0))
+        .map((p) => p.symbol.trim().toUpperCase()),
+    ),
+  ];
 
   const usdKrw = fetchedUsd ?? FALLBACK_USD_KRW;
   const eurKrw = fetchedEur ?? FALLBACK_EUR_KRW;
@@ -119,7 +129,38 @@ async function calcOwnerValues(
   }
 
   const totalValue = Object.values(ownerValues).reduce((s, v) => s + v, 0);
-  return { ownerValues, breakdownValues, totalValue, usdKrw, stalePriceOwners, fxFallbackUsed };
+  return { ownerValues, breakdownValues, totalValue, usdKrw, stalePriceOwners, fxFallbackUsed, usPriceMissing };
+}
+
+/** 크론 저장 실패(미국 시세 전부 실패) 시 텔레그램으로 "대시보드 열기" 요청. 실패해도 크론은 계속. */
+async function notifySnapshotSkippedByTelegram(symbols: string[], today: string): Promise<boolean> {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!botToken || !chatId) return false;
+  const kstHour = new Date(Date.now() + 9 * 3600 * 1000).getUTCHours();
+  const retryLine =
+    kstHour < 17 ? "17시에 한 번 더 자동으로 시도합니다." : "오늘 자동 시도는 이번이 마지막이었습니다.";
+  const host = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const text = [
+    "⚠️ <b>일별 자산 기록 보류</b>",
+    `미국 종목 시세를 KIS·야후 모두에서 받지 못해 오늘(${esc(today)}) 기록을 저장하지 않았습니다.`,
+    `종목: ${esc(symbols.join(", "))}`,
+    retryLine,
+    "오늘 안에 대시보드를 한 번 열어주시면 그 시점 값으로 저장됩니다.",
+    ...(host ? [`https://${esc(host)}`] : []),
+  ].join("\n");
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true }),
+      cache: "no-store",
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 
@@ -239,6 +280,8 @@ export async function POST(req: NextRequest) {
     ownerValues?: unknown;
     breakdownValues?: unknown;
     totalValue?: unknown;
+    /** true면 그 날짜 기록이 이미 있을 때 덮어쓰지 않음(크론 실패로 빠진 날만 채우기) */
+    onlyIfMissing?: unknown;
   };
 
   const syncKey = typeof b.sync_key === "string" ? b.sync_key : null;
@@ -266,6 +309,16 @@ export async function POST(req: NextRequest) {
     typeof b.totalValue === "number" && Number.isFinite(b.totalValue) ? b.totalValue : null;
 
   if (clientDate && clientOwnerValues && clientTotalValue !== null) {
+    if (b.onlyIfMissing === true) {
+      const { data: existing, error: existErr } = await admin
+        .from("portfolio_daily_snapshots")
+        .select("date")
+        .eq("sync_key", syncKey)
+        .eq("date", clientDate)
+        .maybeSingle();
+      if (existErr) return NextResponse.json({ error: existErr.message }, { status: 500 });
+      if (existing) return NextResponse.json({ ok: true, skipped: "already_exists", date: clientDate });
+    }
     const upsertPayload: Record<string, unknown> = {
       sync_key: syncKey,
       date: clientDate,
@@ -405,13 +458,23 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
 
   result.total = snaps.length;
   const today = todayKST();
+  const usMissingAll = new Set<string>();
 
   await Promise.all(
     snaps.map(async (snap) => {
       try {
         const positions = Array.isArray(snap.positions) ? (snap.positions as Position[]) : [];
         const cashByOwner = ((snap.cash_by_owner as Record<string, CashEntry>) ?? {});
-        const { ownerValues, breakdownValues, totalValue, usdKrw, stalePriceOwners, fxFallbackUsed } = await calcOwnerValues(positions, cashByOwner);
+        const { ownerValues, breakdownValues, totalValue, usdKrw, stalePriceOwners, fxFallbackUsed, usPriceMissing } = await calcOwnerValues(positions, cashByOwner);
+
+        // 미국 시세가 KIS·Yahoo 모두 실패 → 마지막 저장가로 계산된 틀린 값이므로 저장하지 않고 알림.
+        // (대시보드를 열면 클라이언트가 실시간 값으로 오늘 기록을 저장한다)
+        if (usPriceMissing.length > 0) {
+          result.failed++;
+          result.errors.push({ syncKey: snap.sync_key, reason: `미국 시세 조회 실패(KIS·Yahoo): ${usPriceMissing.join(", ")} — 저장 보류` });
+          for (const s of usPriceMissing) usMissingAll.add(s);
+          return;
+        }
 
         if (!(totalValue > 0)) {
           result.failed++;
@@ -463,6 +526,11 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
       }
     }),
   );
+
+  if (usMissingAll.size > 0) {
+    const sent = await notifySnapshotSkippedByTelegram([...usMissingAll].sort(), today);
+    if (!sent) result.errors.push({ syncKey: "__telegram__", reason: "저장 보류 알림 텔레그램 전송 실패/미설정" });
+  }
 
   return result;
 }
