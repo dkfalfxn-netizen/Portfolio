@@ -40,6 +40,8 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
   /** 백업 파일에서 되돌리기 */
   const [backup, setBackup] = useState<{ fileName: string; before: Record<string, { owner_values?: Record<string, number> }>; owners: string[] } | null>(null);
   const [restoreOwners, setRestoreOwners] = useState<string[]>([]);
+  const [restoreFrom, setRestoreFrom] = useState("");
+  const [restoreTo, setRestoreTo] = useState("");
   const [restoreMsg, setRestoreMsg] = useState<string | null>(null);
 
   const key = syncKey.trim();
@@ -117,6 +119,9 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
       const owners = [...new Set(Object.values(j.before).flatMap((b) => Object.keys(b?.owner_values ?? {})))];
       setBackup({ fileName: file.name, before: j.before, owners });
       setRestoreOwners([]);
+      const dates = Object.keys(j.before).sort();
+      setRestoreFrom(dates[0] ?? "");
+      setRestoreTo(dates[dates.length - 1] ?? "");
     } catch (e) {
       setRestoreMsg(`파일을 읽지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -124,14 +129,14 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
 
   const runRestore = async () => {
     if (!backup || restoreOwners.length === 0) return;
-    if (!window.confirm(`${restoreOwners.join(", ")} 의 기록을 백업(${backup.fileName}) 값으로 되돌립니다. 되돌리기 직전 값은 파일로 내려받습니다. 진행할까요?`)) return;
+    if (!window.confirm(`${restoreOwners.join(", ")} 의 ${restoreFrom} ~ ${restoreTo} 기록을 백업(${backup.fileName}) 값으로 되돌립니다. 되돌리기 직전 값은 파일로 내려받습니다. 진행할까요?`)) return;
     setBusy("apply");
     setRestoreMsg(null);
     try {
       const r = await fetch("/api/snapshot/restore", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sync_key: key, owners: restoreOwners, before: backup.before }),
+        body: JSON.stringify({ sync_key: key, owners: restoreOwners, before: backup.before, from: restoreFrom, to: restoreTo }),
       });
       const j = (await r.json().catch(() => ({}))) as { error?: string; restoredDates?: string[]; errors?: string[]; current?: unknown };
       if (!r.ok) {
@@ -237,7 +242,12 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
               )}
               {summary.length === 0 ? (
                 <p className="text-slate-500">고칠 기록이 없습니다.</p>
-              ) : (
+              ) : summary.some((d) => Object.values(d.owners).some((c) => c.before > 0 && Math.abs(c.after - c.before) / c.before > 0.2)) ? (
+                <p className="text-amber-400">
+                  ⚠ 표시: 20% 넘게 바뀌는 칸입니다. 그 뒤로 입금해서 주식을 더 산 계좌라면 지금 수량이 과거에 적용돼 부풀려진 것일 수 있으니, 그 보유자는 체크를 해제하세요.
+                </p>
+              ) : null}
+              {summary.length > 0 && (
                 <div className="max-h-72 overflow-auto rounded border border-slate-700/50">
                   <table className="w-full border-collapse tabular-nums">
                     <thead className="sticky top-0 bg-slate-900">
@@ -256,8 +266,14 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
                             const c = d.owners[o];
                             if (!c) return <td key={o} className="px-1.5 py-0.5 text-right text-slate-600">—</td>;
                             const diff = c.after - c.before;
+                            const big = c.before > 0 && Math.abs(diff) / c.before > 0.2;
                             return (
-                              <td key={o} className="px-1.5 py-0.5 text-right whitespace-nowrap">
+                              <td
+                                key={o}
+                                className={`px-1.5 py-0.5 text-right whitespace-nowrap${big ? " bg-amber-900/30" : ""}`}
+                                title={big ? "변동 20% 초과 — 이후 매수·입금이 기록에 없으면 금액이 부풀려졌을 수 있음" : undefined}
+                              >
+                                {big && <span className="text-amber-400">⚠ </span>}
                                 <span className="text-slate-500">{fmtInt(Math.round(c.before / 10000))}</span>
                                 {" → "}
                                 <span className="text-slate-100">{fmtInt(Math.round(c.after / 10000))}만</span>
@@ -308,7 +324,11 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
               />
               {backup && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="text-slate-400">{Object.keys(backup.before).length}일치 백업 · 되돌릴 보유자:</span>
+                  <span className="text-slate-400">{Object.keys(backup.before).length}일치 백업 · 기간</span>
+                  <input type="date" value={restoreFrom} onChange={(e) => setRestoreFrom(e.target.value)} className="rounded border border-slate-600 bg-slate-950 px-1.5 py-0.5 text-slate-200" />
+                  <span>~</span>
+                  <input type="date" value={restoreTo} onChange={(e) => setRestoreTo(e.target.value)} className="rounded border border-slate-600 bg-slate-950 px-1.5 py-0.5 text-slate-200" />
+                  <span className="text-slate-400">· 되돌릴 보유자:</span>
                   {backup.owners.map((o) => (
                     <label key={o} className="inline-flex items-center gap-1">
                       <input

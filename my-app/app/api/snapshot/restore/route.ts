@@ -8,14 +8,15 @@ export const runtime = "nodejs";
  * 과거 기록 복구(/api/snapshot/repair) 되돌리기 — 복구 적용 때 내려받은 백업(before)에서
  * 선택한 보유자의 값만 원래대로 되돌린다. 다른 보유자 값은 현재 그대로 두고 total_value만 재계산.
  *
- * POST { sync_key, owners: string[], before: { [date]: { owner_values, breakdown_values } } }
+ * POST { sync_key, owners: string[], before: { [date]: { owner_values, breakdown_values } }, from?, to? }
+ *   from/to(YYYY-MM-DD)를 주면 그 범위 날짜만 되돌린다.
  * 응답에 되돌리기 직전 값(current)을 담는다(재백업용).
  */
 type Rec = Record<string, number>;
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function POST(req: NextRequest) {
-  let body: { sync_key?: unknown; owners?: unknown; before?: unknown };
+  let body: { sync_key?: unknown; owners?: unknown; before?: unknown; from?: unknown; to?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -28,6 +29,9 @@ export async function POST(req: NextRequest) {
   const before = body.before && typeof body.before === "object" ? (body.before as Record<string, { owner_values?: Rec; breakdown_values?: Rec }>) : null;
   if (!before) return NextResponse.json({ error: "백업(before) 데이터가 없습니다." }, { status: 400 });
 
+  const rangeFrom = typeof body.from === "string" && YMD.test(body.from) ? body.from : null;
+  const rangeTo = typeof body.to === "string" && YMD.test(body.to) ? body.to : null;
+
   const admin = createSupabaseAdmin();
   if (!admin) return NextResponse.json({ error: "Supabase가 설정되지 않았습니다." }, { status: 503 });
 
@@ -37,6 +41,7 @@ export async function POST(req: NextRequest) {
   const errors: string[] = [];
 
   for (const [date, b] of Object.entries(before)) {
+    if ((rangeFrom && date < rangeFrom) || (rangeTo && date > rangeTo)) continue;
     if (!YMD.test(date) || !b?.owner_values) {
       skipped.push({ date, reason: "형식 오류" });
       continue;
