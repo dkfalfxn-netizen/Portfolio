@@ -43,6 +43,22 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
   const [restoreFrom, setRestoreFrom] = useState("");
   const [restoreTo, setRestoreTo] = useState("");
   const [restoreMsg, setRestoreMsg] = useState<string | null>(null);
+  const [alertTestMsg, setAlertTestMsg] = useState<string | null>(null);
+
+  const runAlertTest = async () => {
+    setAlertTestMsg("보내는 중…");
+    try {
+      const r = await fetch("/api/snapshot/notify-test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sync_key: syncKey.trim() }),
+      });
+      const j = (await r.json().catch(() => ({}))) as { error?: string };
+      setAlertTestMsg(r.ok ? "텔레그램으로 테스트 알림을 보냈습니다." : `실패: ${j.error ?? r.status}`);
+    } catch (e) {
+      setAlertTestMsg(`실패: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
 
   const key = syncKey.trim();
   const canRun = key.length >= 8;
@@ -310,6 +326,23 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
               {applied.errors && applied.errors.length > 0 ? ` (오류 ${applied.errors.length}건: ${applied.errors.join("; ")})` : ""}. 변경 전
               값은 내려받은 JSON 파일에 있습니다.
             </p>
+          )}
+
+          {canRun && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-slate-700/50 pt-2">
+              <span className="font-semibold text-slate-200">기록 보류 알림 테스트</span>
+              <span className="text-slate-500">미국 시세를 못 받아 기록을 건너뛰었을 때 오는 텔레그램 알림을 [테스트]로 한 번 보냅니다.</span>
+              <button
+                type="button"
+                onClick={() => void runAlertTest()}
+                className="rounded border border-slate-600 bg-slate-800 px-2 py-0.5 font-semibold text-slate-100 hover:bg-slate-700"
+              >
+                텔레그램 알림 테스트
+              </button>
+              {alertTestMsg && (
+                <span className={alertTestMsg.startsWith("실패") ? "text-red-400" : "text-emerald-400"}>{alertTestMsg}</span>
+              )}
+            </div>
           )}
 
           {canRun && (
