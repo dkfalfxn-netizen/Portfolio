@@ -15,6 +15,7 @@ import {
 import { FamilyAllocationDonut, PortfolioAllOwnersTodayProfitCard } from "@/components/family-allocation-chart";
 import { DailyTrendChart, type DailyTradeMarker } from "@/components/daily-trend-chart";
 import { DailyChangeCalendar } from "@/components/daily-change-calendar";
+import { SnapshotRepairPanel } from "@/components/snapshot-repair-panel";
 import { RebalancingCalculator } from "@/components/rebalancing-calculator";
 import { TechnicalSignalDetailModal } from "@/components/technical-signal-detail-modal";
 import TradeImageImport, { type ConfirmedBuyTrade, type ConfirmedSellTrade } from "@/components/trade-image-import";
@@ -103,6 +104,8 @@ export default function Home() {
   const [cashByOwner, setCashByOwner] = useState<CashByOwner>(DEFAULT_CASH_BY_OWNER);
   const [isHydrated, setIsHydrated] = useState(false);
   const [dailySnapshots, setDailySnapshots] = useState<DailySnapshot[]>([]);
+  /** 과거 기록 복구 적용 후 서버 스냅샷 다시 불러오기용 */
+  const [snapshotReloadTick, setSnapshotReloadTick] = useState(0);
   const [buyJournal, setBuyJournal] = useState<BuyJournalEntry[]>([]);
   const [sellLog, setSellLog] = useState<Record<string, SellLogEntry[]>>({});
   const [showTradeImageImport, setShowTradeImageImport] = useState(false);
@@ -2545,7 +2548,7 @@ export default function Home() {
         safeSetItem(DAILY_SNAPSHOTS_KEY, JSON.stringify(merged));
       })
       .catch(() => {});
-  }, [isHydrated, cloudSyncKey]);
+  }, [isHydrated, cloudSyncKey, snapshotReloadTick]);
 
   useEffect(() => {
     if (!isHydrated || !syncReady || !autoSync || cloudSyncKey.length < 8) return;
@@ -4174,6 +4177,7 @@ export default function Home() {
               tradeMarkers={dailyTrendTradeMarkers}
             />
             </div>
+            <SnapshotRepairPanel syncKey={cloudSyncKey} onApplied={() => setSnapshotReloadTick((n) => n + 1)} />
           </section>
           <DailyChangeCalendar snapshots={dailySnapshots} liveChangeByDate={dailyLiveChangeByDate} cronRecordedAt={cronDailySnapshotRecordedAt} />
             </>
