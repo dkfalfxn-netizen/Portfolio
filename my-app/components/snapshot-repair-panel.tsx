@@ -38,7 +38,7 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
   /** 미리보기에서 적용할 보유자 선택(체크 해제한 보유자는 건너뜀) */
   const [excludedOwners, setExcludedOwners] = useState<string[]>([]);
   /** 백업 파일에서 되돌리기 */
-  const [backup, setBackup] = useState<{ fileName: string; before: Record<string, { owner_values?: Record<string, number> }>; owners: string[] } | null>(null);
+  const [backup, setBackup] = useState<{ fileName: string; fileSize: number; firstDate: string; lastDate: string; before: Record<string, { owner_values?: Record<string, number> }>; owners: string[] } | null>(null);
   const [restoreOwners, setRestoreOwners] = useState<string[]>([]);
   const [restoreFrom, setRestoreFrom] = useState("");
   const [restoreTo, setRestoreTo] = useState("");
@@ -117,9 +117,9 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
       const j = JSON.parse(await file.text()) as { before?: Record<string, { owner_values?: Record<string, number> }> };
       if (!j.before || typeof j.before !== "object") throw new Error("백업 파일 형식이 아닙니다(before 없음).");
       const owners = [...new Set(Object.values(j.before).flatMap((b) => Object.keys(b?.owner_values ?? {})))];
-      setBackup({ fileName: file.name, before: j.before, owners });
-      setRestoreOwners([]);
       const dates = Object.keys(j.before).sort();
+      setBackup({ fileName: file.name, fileSize: file.size, firstDate: dates[0] ?? "", lastDate: dates[dates.length - 1] ?? "", before: j.before, owners });
+      setRestoreOwners([]);
       setRestoreFrom(dates[0] ?? "");
       setRestoreTo(dates[dates.length - 1] ?? "");
     } catch (e) {
@@ -319,9 +319,21 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
               <input
                 type="file"
                 accept="application/json,.json"
-                onChange={(e) => void onBackupFile(e.target.files?.[0])}
+                onChange={(e) => {
+                  void onBackupFile(e.target.files?.[0]);
+                  e.target.value = ""; // 같은 파일을 다시 골라도 반영되게
+                }}
                 className="text-slate-300 file:mr-2 file:rounded file:border file:border-slate-600 file:bg-slate-800 file:px-2 file:py-0.5 file:text-slate-100"
               />
+              {backup && (
+                <p className="text-slate-300">
+                  고른 파일: <b className="break-all">{backup.fileName}</b> ({Math.max(1, Math.round(backup.fileSize / 1024))}KB) · 들어 있는 날짜{" "}
+                  <b>
+                    {backup.firstDate} ~ {backup.lastDate}
+                  </b>{" "}
+                  ({Object.keys(backup.before).length}일)
+                </p>
+              )}
               {backup && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="text-slate-400">{Object.keys(backup.before).length}일치 백업 · 기간</span>
