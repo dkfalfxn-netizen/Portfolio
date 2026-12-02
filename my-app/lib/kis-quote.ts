@@ -178,6 +178,47 @@ async function fetchPriceForExcd(
   };
 }
 
+/**
+ * 미국 종목 일봉 종가(수정주가) — KIS 해외주식 기간별시세(HHDFS76240000).
+ * 반환: { "YYYY-MM-DD"(미국 거래일): 종가 }. 최근 약 100거래일. 실패 → null.
+ * 과거 일별 스냅샷 복구용(Yahoo 일봉 실패 시 보조).
+ */
+export async function getKisUsDailyCloses(symbol: string): Promise<Record<string, number> | null> {
+  const sym = (symbol || "").trim().toUpperCase();
+  if (!sym || !kisCredentialsConfigured()) return null;
+  const token = await getToken();
+  for (const excd of REGULAR_TRY_ORDER) {
+    try {
+      const url =
+        `${kisBaseUrl()}/uapi/overseas-price/v1/quotations/dailyprice` +
+        `?AUTH=&EXCD=${encodeURIComponent(excd)}&SYMB=${encodeURIComponent(sym)}&GUBN=0&BYMD=&MODP=1`;
+      const res = await fetch(url, {
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          authorization: `Bearer ${token}`,
+          appkey: kisAppKey(),
+          appsecret: kisAppSecret(),
+          tr_id: "HHDFS76240000",
+          custtype: "P",
+        },
+        cache: "no-store",
+      });
+      if (!res.ok) continue;
+      const j = (await res.json()) as { output2?: Array<Record<string, unknown>> };
+      const out: Record<string, number> = {};
+      for (const row of j.output2 ?? []) {
+        const ymd = String(row.xymd ?? "");
+        const c = moneyFloat(row.clos);
+        if (/^\d{8}$/.test(ymd) && c > 0) out[`${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`] = c;
+      }
+      if (Object.keys(out).length > 0) return out;
+    } catch {
+      // 다음 거래소 시도
+    }
+  }
+  return null;
+}
+
 /** 미국 종목 1건 현재가. 현재 세션에 맞는 거래소 코드로 조회. 실패·미지원·시세없음 → null. */
 export async function getKisUsQuote(symbol: string): Promise<KisUsQuote | null> {
   const sym = (symbol || "").trim().toUpperCase();
