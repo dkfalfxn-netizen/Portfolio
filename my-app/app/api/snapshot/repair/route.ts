@@ -16,6 +16,7 @@ export const maxDuration = 60;
  *
  * GET /api/snapshot/repair?sync_key=KEY&from=YYYY-MM-DD&to=YYYY-MM-DD          → 미리보기(쓰기 없음)
  * GET /api/snapshot/repair?sync_key=KEY&from=...&to=...&apply=1                 → 적용
+ *   (&owners=보유자1,보유자2 → 해당 보유자만 보정)
  *
  * 보정 규칙(보수적):
  *  - 그룹(chartGroup||symbol)의 종목이 모두 USD인 그룹만 대상. 현금·국내·혼합 그룹은 손대지 않는다.
@@ -74,6 +75,11 @@ export async function GET(req: NextRequest) {
   const from = (sp.get("from") ?? "").trim();
   const to = (sp.get("to") ?? "").trim();
   const apply = sp.get("apply") === "1";
+  /** 선택 보유자만 보정(쉼표 구분). 없으면 전체. 매매 기록이 불완전한 보유자를 빼는 용도 */
+  const onlyOwners = (sp.get("owners") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   if (syncKey.length < 8) return NextResponse.json({ error: "sync_key가 필요합니다." }, { status: 400 });
   if (!YMD.test(from) || !YMD.test(to) || from > to) {
@@ -115,6 +121,7 @@ export async function GET(req: NextRequest) {
   const groupsByOwner = new Map<string, Map<string, { symbol: string; qty: number }[]>>();
   const mixedGroups = new Set<string>();
   for (const p of positions) {
+    if (onlyOwners.length > 0 && !onlyOwners.includes(p.owner)) continue;
     const label = p.chartGroup?.trim() || p.symbol;
     const key = `${p.owner} · ${label}`;
     if (p.currency !== "USD") {

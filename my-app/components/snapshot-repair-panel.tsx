@@ -35,13 +35,20 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
   const [preview, setPreview] = useState<RepairResponse | null>(null);
   const [applied, setApplied] = useState<RepairResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  /** 미리보기에서 적용할 보유자 선택(체크 해제한 보유자는 건너뜀) */
+  const [excludedOwners, setExcludedOwners] = useState<string[]>([]);
+  /** 백업 파일에서 되돌리기 */
+  const [backup, setBackup] = useState<{ fileName: string; before: Record<string, { owner_values?: Record<string, number> }>; owners: string[] } | null>(null);
+  const [restoreOwners, setRestoreOwners] = useState<string[]>([]);
+  const [restoreMsg, setRestoreMsg] = useState<string | null>(null);
 
   const key = syncKey.trim();
   const canRun = key.length >= 8;
 
-  const call = async (apply: boolean): Promise<RepairResponse | null> => {
+  const call = async (apply: boolean, owners?: string[]): Promise<RepairResponse | null> => {
     const qs = new URLSearchParams({ sync_key: key, from, to });
     if (apply) qs.set("apply", "1");
+    if (owners && owners.length > 0) qs.set("owners", owners.join(","));
     const r = await fetch(`/api/snapshot/repair?${qs.toString()}`, { cache: "no-store" });
     const j = (await r.json().catch(() => ({}))) as RepairResponse;
     if (!r.ok) {
@@ -56,6 +63,7 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
     setErr(null);
     setApplied(null);
     setPreview(null);
+    setExcludedOwners([]);
     try {
       setPreview(await call(false));
     } catch (e) {
@@ -67,11 +75,14 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
 
   const runApply = async () => {
     if (!preview?.ownerSummary?.length) return;
-    if (!window.confirm(`${preview.ownerSummary.length}일치 기록을 미리보기대로 덮어씁니다. 변경 전 값은 파일로 내려받습니다. 진행할까요?`)) return;
+    const allOwners = [...new Set(preview.ownerSummary.flatMap((d) => Object.keys(d.owners)))];
+    const selected = allOwners.filter((o) => !excludedOwners.includes(o));
+    if (selected.length === 0) return;
+    if (!window.confirm(`${selected.join(", ")} 의 기록을 미리보기대로 덮어씁니다. 변경 전 값은 파일로 내려받습니다. 진행할까요?`)) return;
     setBusy("apply");
     setErr(null);
     try {
-      const j = await call(true);
+      const j = await call(true, selected);
       if (!j) return;
       setApplied(j);
       // 변경 전 값 백업 파일
@@ -91,6 +102,58 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
       onApplied();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onBackupFile = async (file: File | undefined) => {
+    setRestoreMsg(null);
+    setBackup(null);
+    if (!file) return;
+    try {
+      const j = JSON.parse(await file.text()) as { before?: Record<string, { owner_values?: Record<string, number> }> };
+      if (!j.before || typeof j.before !== "object") throw new Error("백업 파일 형식이 아닙니다(before 없음).");
+      const owners = [...new Set(Object.values(j.before).flatMap((b) => Object.keys(b?.owner_values ?? {})))];
+      setBackup({ fileName: file.name, before: j.before, owners });
+      setRestoreOwners([]);
+    } catch (e) {
+      setRestoreMsg(`파일을 읽지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const runRestore = async () => {
+    if (!backup || restoreOwners.length === 0) return;
+    if (!window.confirm(`${restoreOwners.join(", ")} 의 기록을 백업(${backup.fileName}) 값으로 되돌립니다. 되돌리기 직전 값은 파일로 내려받습니다. 진행할까요?`)) return;
+    setBusy("apply");
+    setRestoreMsg(null);
+    try {
+      const r = await fetch("/api/snapshot/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sync_key: key, owners: restoreOwners, before: backup.before }),
+      });
+      const j = (await r.json().catch(() => ({}))) as { error?: string; restoredDates?: string[]; errors?: string[]; current?: unknown };
+      if (!r.ok) {
+        setRestoreMsg(`오류: ${j.error ?? r.status}`);
+        return;
+      }
+      try {
+        const blob = new Blob([JSON.stringify({ restoredOwners: restoreOwners, before: j.current }, null, 2)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `daily-snapshot-before-restore-${restoreOwners.join("_")}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      } catch {
+        /* 무시 */
+      }
+      setRestoreMsg(
+        `되돌리기 완료: ${j.restoredDates?.length ?? 0}일${j.errors && j.errors.length > 0 ? ` (오류 ${j.errors.length}건: ${j.errors.join("; ")})` : ""}`,
+      );
+      onApplied();
+    } catch (e) {
+      setRestoreMsg(`오류: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(null);
     }
@@ -139,7 +202,7 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
                   onClick={() => void runApply()}
                   className="rounded border border-amber-600 bg-amber-700/40 px-2 py-0.5 font-semibold text-amber-100 hover:bg-amber-700/60 disabled:opacity-50"
                 >
-                  {busy === "apply" ? "적용 중…" : `적용 (${summary.length}일)`}
+                  {busy === "apply" ? "적용 중…" : `선택 보유자 적용 (${owners.length - excludedOwners.length}명)`}
                 </button>
               )}
             </div>
@@ -155,6 +218,23 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
                   <span className="text-amber-400"> · 종가 조회 실패: {failedSources.map(([s]) => s).join(", ")}</span>
                 )}
               </p>
+              {owners.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="text-slate-400">적용할 보유자(매매 기록이 빠진 계좌는 해제):</span>
+                  {owners.map((o) => (
+                    <label key={o} className="inline-flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={!excludedOwners.includes(o)}
+                        onChange={(e) =>
+                          setExcludedOwners((prev) => (e.target.checked ? prev.filter((x) => x !== o) : [...prev, o]))
+                        }
+                      />
+                      {o}
+                    </label>
+                  ))}
+                </div>
+              )}
               {summary.length === 0 ? (
                 <p className="text-slate-500">고칠 기록이 없습니다.</p>
               ) : (
@@ -214,6 +294,45 @@ export function SnapshotRepairPanel({ syncKey, onApplied }: { syncKey: string; o
               {applied.errors && applied.errors.length > 0 ? ` (오류 ${applied.errors.length}건: ${applied.errors.join("; ")})` : ""}. 변경 전
               값은 내려받은 JSON 파일에 있습니다.
             </p>
+          )}
+
+          {canRun && (
+            <div className="space-y-1 border-t border-slate-700/50 pt-2">
+              <p className="font-semibold text-slate-200">백업에서 되돌리기</p>
+              <p className="text-slate-500">복구 적용 때 내려받은 JSON 파일을 올리고, 되돌릴 보유자만 선택하세요. 다른 보유자 값은 그대로 둡니다.</p>
+              <input
+                type="file"
+                accept="application/json,.json"
+                onChange={(e) => void onBackupFile(e.target.files?.[0])}
+                className="text-slate-300 file:mr-2 file:rounded file:border file:border-slate-600 file:bg-slate-800 file:px-2 file:py-0.5 file:text-slate-100"
+              />
+              {backup && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="text-slate-400">{Object.keys(backup.before).length}일치 백업 · 되돌릴 보유자:</span>
+                  {backup.owners.map((o) => (
+                    <label key={o} className="inline-flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={restoreOwners.includes(o)}
+                        onChange={(e) =>
+                          setRestoreOwners((prev) => (e.target.checked ? [...prev, o] : prev.filter((x) => x !== o)))
+                        }
+                      />
+                      {o}
+                    </label>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={busy !== null || restoreOwners.length === 0}
+                    onClick={() => void runRestore()}
+                    className="rounded border border-amber-600 bg-amber-700/40 px-2 py-0.5 font-semibold text-amber-100 hover:bg-amber-700/60 disabled:opacity-50"
+                  >
+                    선택 보유자 되돌리기
+                  </button>
+                </div>
+              )}
+              {restoreMsg && <p className={restoreMsg.startsWith("되돌리기 완료") ? "text-emerald-400" : "text-red-400"}>{restoreMsg}</p>}
+            </div>
           )}
         </div>
       )}
