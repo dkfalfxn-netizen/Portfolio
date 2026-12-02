@@ -22,12 +22,12 @@ const FALLBACK_EUR_KRW = 1500;
  * 포트폴리오 스냅샷 하나에 대해 시세를 받아서 owner별 평가액을 계산.
  *
  * 시세 조회 우선순위:
- *   1. fetchPrices() — 한국주식: 네이버 증권, 해외주식: Yahoo Finance
- *   2. 미국(USD) 종목 Yahoo 실패 시 KIS 현재가 (대시보드·텔레그램과 같은 보조 소스)
- *   3. 그래도 실패 시 positions의 currentPrice (last valid price)
+ *   - 미국(USD) 종목: KIS 현재가 우선(대시보드와 같은 소스·세션) → 실패 시 Yahoo
+ *   - 한국주식: 네이버 증권, 기타 해외: Yahoo Finance (fetchPrices)
+ *   - 모두 실패 시 positions의 currentPrice (last valid price)
  *
- * ※ 예전엔 2단계가 없어서 서버에서 Yahoo가 막히면 미국 종목이 마지막 저장가로 고정돼
- *    일별 추이가 일직선(실제보다 높거나 낮게)으로 기록됐다.
+ * ※ 예전엔 미국 종목을 Yahoo로만 조회해, 서버에서 Yahoo가 실패하면 마지막 저장가로 고정돼
+ *    일별 추이가 일직선(실제와 다른 값)으로 기록됐다.
  *
  * usedFallback=true 인 owner가 있으면 해당 owner의 가격이 stale일 수 있음.
  */
@@ -46,23 +46,17 @@ async function calcOwnerValues(
   const symbols = [...new Set(positions.map((p) => p.symbol))];
   const { quotes, usdKrw: fetchedUsd, eurKrw: fetchedEur } = await fetchPrices(symbols);
 
-  // 미국 종목 중 Yahoo 시세가 비어 있는 것만 KIS로 보충
-  const usMissing = [
-    ...new Set(
-      positions
-        .filter((p) => p.currency === "USD" && !(quotes[p.symbol]?.price && quotes[p.symbol]!.price! > 0))
-        .map((p) => p.symbol),
-    ),
-  ];
-  if (usMissing.length > 0 && kisCredentialsConfigured()) {
+  // 미국 종목은 KIS 현재가로 덮어씀(대시보드와 동일 소스). KIS에 없는 종목만 Yahoo 값 유지.
+  const usSymbols = [...new Set(positions.filter((p) => p.currency === "USD").map((p) => p.symbol))];
+  if (usSymbols.length > 0 && kisCredentialsConfigured()) {
     try {
-      const kis = await getKisUsQuotes(usMissing);
-      for (const sym of usMissing) {
+      const kis = await getKisUsQuotes(usSymbols);
+      for (const sym of usSymbols) {
         const k = kis[sym.trim().toUpperCase()];
         if (k && k.price > 0) quotes[sym] = { price: k.price, currency: "USD" };
       }
     } catch {
-      /* KIS 실패 시 기존 폴백(currentPrice) 유지 */
+      /* KIS 실패 시 Yahoo 값(없으면 currentPrice) 유지 */
     }
   }
 
