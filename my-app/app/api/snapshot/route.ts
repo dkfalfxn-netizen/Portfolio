@@ -470,8 +470,12 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
   const usMissingAll = new Set<string>();
   const usDiagAll = new Set<string>();
 
-  await Promise.all(
-    snaps.map(async (snap) => {
+  // 알림 대상 = 텔레그램에 연결된 본인 동기화 키(TELEGRAM_ALERT_SYNC_KEY)만.
+  // 예전에 쓰던 다른 키의 포트폴리오(과거 보유 종목)가 실패해도 알림에 섞이지 않게 한다. 미설정이면 전체.
+  const alertSyncKey = process.env.TELEGRAM_ALERT_SYNC_KEY?.trim() ?? "";
+  // 본인 키를 먼저, 키마다 차례로 처리 — 여러 키를 동시에 조회하면 KIS 초당 호출 제한에 걸린다.
+  const ordered = [...snaps].sort((a, b) => Number(b.sync_key === alertSyncKey) - Number(a.sync_key === alertSyncKey));
+  const processSnap = async (snap: (typeof snaps)[number]) => {
       try {
         const positions = Array.isArray(snap.positions) ? (snap.positions as Position[]) : [];
         const cashByOwner = ((snap.cash_by_owner as Record<string, CashEntry>) ?? {});
@@ -482,8 +486,10 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
         if (usPriceMissing.length > 0) {
           result.failed++;
           result.errors.push({ syncKey: snap.sync_key, reason: `미국 시세 조회 실패(KIS·Yahoo): ${usPriceMissing.join(", ")} — 저장 보류` });
-          for (const s of usPriceMissing) usMissingAll.add(s);
-          if (usPriceDiag) usDiagAll.add(usPriceDiag);
+          if (!alertSyncKey || snap.sync_key === alertSyncKey) {
+            for (const s of usPriceMissing) usMissingAll.add(s);
+            if (usPriceDiag) usDiagAll.add(usPriceDiag);
+          }
           return;
         }
 
@@ -535,8 +541,8 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
           reason: e instanceof Error ? e.message : String(e),
         });
       }
-    }),
-  );
+  };
+  for (const snap of ordered) await processSnap(snap);
 
   if (usMissingAll.size > 0) {
     const sent = await notifySnapshotSkippedByTelegram([...usMissingAll].sort(), today, { diag: [...usDiagAll].join(" | ") || undefined });
