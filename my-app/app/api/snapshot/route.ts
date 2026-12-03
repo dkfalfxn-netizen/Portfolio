@@ -5,6 +5,27 @@ import { getKisUsQuotes, getLastKisError, kisCredentialsConfigured } from "@/lib
 import { todayKST } from "@/lib/date-utils";
 import { notifySnapshotSkippedByTelegram } from "@/lib/snapshot-alert";
 
+/**
+ * 저장 주체별 기록 시각 표시(서버 자동 기록 vs 대시보드 저장).
+ * cron_recorded_at / client_recorded_at 컬럼이 없는 DB에서는 조용히 무시한다(supabase/portfolio_daily_snapshots_recorded_by.sql).
+ */
+async function markRecordedBy(
+  admin: NonNullable<ReturnType<typeof createSupabaseAdmin>>,
+  syncKey: string,
+  date: string,
+  who: "cron" | "client",
+): Promise<void> {
+  try {
+    await admin
+      .from("portfolio_daily_snapshots")
+      .update(who === "cron" ? { cron_recorded_at: new Date().toISOString() } : { client_recorded_at: new Date().toISOString() })
+      .eq("sync_key", syncKey)
+      .eq("date", date);
+  } catch {
+    /* 컬럼 없음 등 — 무시 */
+  }
+}
+
 type Position = {
   symbol: string;
   chartGroup?: string;
@@ -260,7 +281,32 @@ export async function GET(req: NextRequest) {
         : times.slice().sort().at(-1) ?? null;
   }
 
-  return NextResponse.json({ snapshots, latestDailySnapshotRecordedAt });
+  // 저장 주체별 시각(최신 일자 행). 컬럼이 없는 DB면 null + recordedBySupported=false
+  let latestCronRecordedAt: string | null = null;
+  let latestClientRecordedAt: string | null = null;
+  let recordedBySupported = false;
+  {
+    const who = await admin
+      .from("portfolio_daily_snapshots")
+      .select("date, cron_recorded_at, client_recorded_at")
+      .eq("sync_key", syncKey)
+      .order("date", { ascending: false })
+      .limit(1);
+    if (!who.error) {
+      recordedBySupported = true;
+      const r = (who.data?.[0] ?? null) as { cron_recorded_at?: string | null; client_recorded_at?: string | null } | null;
+      latestCronRecordedAt = typeof r?.cron_recorded_at === "string" ? r.cron_recorded_at : null;
+      latestClientRecordedAt = typeof r?.client_recorded_at === "string" ? r.client_recorded_at : null;
+    }
+  }
+
+  return NextResponse.json({
+    snapshots,
+    latestDailySnapshotRecordedAt,
+    latestCronRecordedAt,
+    latestClientRecordedAt,
+    recordedBySupported,
+  });
 }
 
 /**
@@ -356,6 +402,7 @@ export async function POST(req: NextRequest) {
     if (upsertError) {
       return NextResponse.json({ error: upsertError.message }, { status: 500 });
     }
+    await markRecordedBy(admin, syncKey, clientDate, "client");
     return NextResponse.json({
       ok: true,
       date: clientDate,
@@ -533,6 +580,7 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
             return;
           }
         }
+        await markRecordedBy(admin, snap.sync_key, today, "cron");
         result.succeeded++;
       } catch (e) {
         result.failed++;

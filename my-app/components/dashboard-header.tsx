@@ -11,6 +11,8 @@ export type DashboardHeaderProps = {
   activeTopNav: string;
   cloudSyncKey: string;
   cronDailySnapshotRecordedAt: string | null;
+  /** 최신 일별 기록의 저장 주체별 시각. supported=false면 구분 불가(DB 컬럼 없음) → 최근 저장 시각만 표시 */
+  dailyRecordedBy: { supported: boolean; cron: string | null; client: string | null };
   eurKrw: number;
   goDashboardSection: (elementId: string) => void;
   goDashboardTop: () => void;
@@ -29,6 +31,7 @@ export function DashboardHeader({
   activeTopNav,
   cloudSyncKey,
   cronDailySnapshotRecordedAt,
+  dailyRecordedBy,
   eurKrw,
   goDashboardSection,
   goDashboardTop,
@@ -122,16 +125,36 @@ export function DashboardHeader({
               <span className="hidden text-slate-600 sm:inline" aria-hidden>
                 ·
               </span>
-              <span className="break-words sm:text-right">
-                크론(일별 스냅):{" "}
-                <time dateTime={cronDailySnapshotRecordedAt ?? undefined} className="font-medium text-slate-300">
-                  {cronDailySnapshotRecordedAt
-                    ? new Date(cronDailySnapshotRecordedAt).toLocaleString()
-                    : cloudSyncKey.trim().length >= 8
-                      ? "미기록"
-                      : "—"}
-                </time>
-              </span>
+              {dailyRecordedBy.supported ? (
+                <>
+                  <span className="break-words sm:text-right" title="서버가 매일 16·17시대에 자동으로 계산해 저장한 시각(최신 일자 기록)">
+                    서버 자동 기록:{" "}
+                    <time dateTime={dailyRecordedBy.cron ?? undefined} className="font-medium text-slate-300">
+                      {dailyRecordedBy.cron ? new Date(dailyRecordedBy.cron).toLocaleString() : "없음"}
+                    </time>
+                  </span>
+                  <span className="hidden text-slate-600 sm:inline" aria-hidden>
+                    ·
+                  </span>
+                  <span className="break-words sm:text-right" title="대시보드를 열었을 때 화면 값이 서버에 저장된 시각(최신 일자 기록)">
+                    대시보드 저장:{" "}
+                    <time dateTime={dailyRecordedBy.client ?? undefined} className="font-medium text-slate-300">
+                      {dailyRecordedBy.client ? new Date(dailyRecordedBy.client).toLocaleString() : "없음"}
+                    </time>
+                  </span>
+                </>
+              ) : (
+                <span className="break-words sm:text-right" title="서버 자동 기록과 대시보드 저장 중 마지막 저장 시각">
+                  일별 기록 저장:{" "}
+                  <time dateTime={cronDailySnapshotRecordedAt ?? undefined} className="font-medium text-slate-300">
+                    {cronDailySnapshotRecordedAt
+                      ? new Date(cronDailySnapshotRecordedAt).toLocaleString()
+                      : cloudSyncKey.trim().length >= 8
+                        ? "미기록"
+                        : "—"}
+                  </time>
+                </span>
+              )}
             </div>
           </div>
           <nav

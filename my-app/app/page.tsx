@@ -170,6 +170,12 @@ export default function Home() {
   const [cronDailySnapshotRecordedAt, setCronDailySnapshotRecordedAt] = useState<string | null>(
     null,
   );
+  /** 오늘(최신 일자) 일별 기록의 저장 주체별 시각 — 서버 자동 기록(크론) / 대시보드 저장. supported=false면 DB에 구분 컬럼 없음 */
+  const [dailyRecordedBy, setDailyRecordedBy] = useState<{ supported: boolean; cron: string | null; client: string | null }>({
+    supported: false,
+    cron: null,
+    client: null,
+  });
   const [hasLoadedLatestBackup, setHasLoadedLatestBackup] = useState(false);
   /** 백업 선택 복원용: 파싱된 백업 파일 데이터 */
   const [pendingBackups, setPendingBackups] = useState<Array<{ id?: string; created_at: string; snapshot: Record<string, unknown> }> | null>(null);
@@ -2470,9 +2476,17 @@ export default function Home() {
           json: {
             snapshots?: DailySnapshot[];
             latestDailySnapshotRecordedAt?: string | null;
+            latestCronRecordedAt?: string | null;
+            latestClientRecordedAt?: string | null;
+            recordedBySupported?: boolean;
           } | null,
         ) => {
         if (!json) return;
+        setDailyRecordedBy({
+          supported: json.recordedBySupported === true,
+          cron: json.latestCronRecordedAt ?? null,
+          client: json.latestClientRecordedAt ?? null,
+        });
         const snaps = json.snapshots ?? [];
         if (
           typeof json.latestDailySnapshotRecordedAt === "string" &&
@@ -3956,7 +3970,7 @@ export default function Home() {
           {actionErrorToast}
         </div>
       ) : null}
-      <DashboardHeader activeTopNav={activeTopNav} cloudSyncKey={cloudSyncKey} cronDailySnapshotRecordedAt={cronDailySnapshotRecordedAt} eurKrw={eurKrw} goDashboardSection={goDashboardSection} goDashboardTop={goDashboardTop} holdingsMenuPos={holdingsMenuPos} holdingsMenuRef={holdingsMenuRef} holdingsNavOpen={holdingsNavOpen} holdingsNavRef={holdingsNavRef} lastSyncedAt={lastSyncedAt} marketQuery={marketQuery} ownerNames={ownerNames} setHoldingsNavOpen={setHoldingsNavOpen} usdKrw={usdKrw} />
+      <DashboardHeader activeTopNav={activeTopNav} cloudSyncKey={cloudSyncKey} cronDailySnapshotRecordedAt={cronDailySnapshotRecordedAt} dailyRecordedBy={dailyRecordedBy} eurKrw={eurKrw} goDashboardSection={goDashboardSection} goDashboardTop={goDashboardTop} holdingsMenuPos={holdingsMenuPos} holdingsMenuRef={holdingsMenuRef} holdingsNavOpen={holdingsNavOpen} holdingsNavRef={holdingsNavRef} lastSyncedAt={lastSyncedAt} marketQuery={marketQuery} ownerNames={ownerNames} setHoldingsNavOpen={setHoldingsNavOpen} usdKrw={usdKrw} />
 
       <div className="mx-auto w-full max-w-[1600px] px-2 py-4 sm:py-6 md:px-4">
         <main className="min-w-0">
