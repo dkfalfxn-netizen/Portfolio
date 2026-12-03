@@ -149,6 +149,10 @@ async function getToken(): Promise<string> {
 
 /** 최근 KIS 현재가 조회 실패 사유(진단용 — 크론 실패 알림에 표시). 비밀값은 담지 않는다. */
 let lastKisError: string | null = null;
+/** 초당 호출 제한(EGW00201)에 걸린 횟수 — 일괄 조회에서 재시도 여부 판단 */
+let rateLimitHits = 0;
+/** 종목별로 마지막에 시세가 나온 거래소 코드(세션별). 다음 조회 때 그 거래소부터 시도해 호출 수를 줄인다. */
+const lastGoodExcd = new Map<string, string>();
 export function getLastKisError(): string | null {
   return lastKisError;
 }
@@ -176,6 +180,7 @@ async function fetchPriceForExcd(
     const t = await res.text().catch(() => "");
     const msg = /"msg1"\s*:\s*"([^"]*)"/.exec(t)?.[1];
     lastKisError = `HTTP ${res.status}${msg ? ` ${msg}` : ""} (${excd})`;
+    if (t.includes("EGW00201") || (msg ?? "").includes("초과")) rateLimitHits++;
     return null;
   }
   const j = (await res.json()) as { output?: Record<string, unknown>; rt_cd?: string; msg1?: string };
@@ -236,11 +241,16 @@ export async function getKisUsQuote(symbol: string): Promise<KisUsQuote | null> 
   const sym = (symbol || "").trim().toUpperCase();
   if (!sym || !kisCredentialsConfigured()) return null;
   const token = await getToken();
-  const order = usMarketSession() === "regular" ? REGULAR_TRY_ORDER : DAYTIME_TRY_ORDER;
+  const session = usMarketSession();
+  const baseOrder = session === "regular" ? REGULAR_TRY_ORDER : DAYTIME_TRY_ORDER;
+  const cacheKey = `${session}:${sym}`;
+  const known = lastGoodExcd.get(cacheKey);
+  const order = known ? [known, ...baseOrder.filter((e) => e !== known)] : baseOrder;
   for (const excd of order) {
     try {
       const r = await fetchPriceForExcd(token, sym, excd);
       if (r && r.last > 0) {
+        lastGoodExcd.set(cacheKey, excd);
         return {
           symbol: sym,
           excd,
@@ -264,18 +274,30 @@ export async function getKisUsQuotes(symbols: string[]): Promise<Record<string, 
   const uniq = [...new Set(symbols.map((s) => (s || "").trim().toUpperCase()).filter(Boolean))];
   const out: Record<string, KisUsQuote> = {};
   // KIS는 초당 호출 수 제한이 있어(초과 시 "초당 거래건수 초과") 종목 수가 많으면 한꺼번에 보내지 않고 나눠 보낸다.
-  const CONCURRENCY = 5;
-  for (let i = 0; i < uniq.length; i += CONCURRENCY) {
-    await Promise.all(
-      uniq.slice(i, i + CONCURRENCY).map(async (sym) => {
-        try {
-          const q = await getKisUsQuote(sym);
-          if (q) out[sym] = q;
-        } catch (e) {
-          lastKisError = e instanceof Error ? e.message : String(e); // 토큰 발급 실패 등
-        }
-      }),
-    );
+  const CONCURRENCY = 4;
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const run = async (list: string[]) => {
+    for (let i = 0; i < list.length; i += CONCURRENCY) {
+      if (i > 0) await sleep(120);
+      await Promise.all(
+        list.slice(i, i + CONCURRENCY).map(async (sym) => {
+          try {
+            const q = await getKisUsQuote(sym);
+            if (q) out[sym] = q;
+          } catch (e) {
+            lastKisError = e instanceof Error ? e.message : String(e); // 토큰 발급 실패 등
+          }
+        }),
+      );
+    }
+  };
+  const hitsBefore = rateLimitHits;
+  await run(uniq);
+  // 호출 제한에 걸려 빠진 종목이 있으면 잠깐 쉬고 그 종목만 한 번 더
+  const missing = uniq.filter((s) => !out[s]);
+  if (missing.length > 0 && rateLimitHits > hitsBefore) {
+    await sleep(1100);
+    await run(missing);
   }
   return out;
 }
