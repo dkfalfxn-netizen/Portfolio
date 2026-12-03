@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseAdmin } from "@/lib/supabase/admin";
 import { fetchPrices } from "@/lib/market-prices";
-import { getKisUsQuotes, kisCredentialsConfigured } from "@/lib/kis-quote";
+import { getKisUsQuotes, getLastKisError, kisCredentialsConfigured } from "@/lib/kis-quote";
 import { todayKST } from "@/lib/date-utils";
 import { notifySnapshotSkippedByTelegram } from "@/lib/snapshot-alert";
 
@@ -45,6 +45,8 @@ async function calcOwnerValues(
   fxFallbackUsed: boolean;
   /** KIS·Yahoo 모두 시세를 못 받은 미국(USD) 종목 — 있으면 마지막 저장가로 계산된 것 */
   usPriceMissing: string[];
+  /** 미국 시세 실패 시 원인 진단(KIS 오류 메시지·Yahoo 응답 상태) */
+  usPriceDiag: string | null;
 }> {
   const symbols = [...new Set(positions.map((p) => p.symbol))];
   const { quotes, usdKrw: fetchedUsd, eurKrw: fetchedEur } = await fetchPrices(symbols);
@@ -63,13 +65,49 @@ async function calcOwnerValues(
     }
   }
 
+  const isMissing = (sym: string) => !(typeof quotes[sym]?.price === "number" && quotes[sym]!.price! > 0);
+
+  // 빠진 종목은 잠시 후 KIS로 한 번 더 시도(일시적 호출 제한·토큰 갱신 대비)
+  const firstMissing = usSymbols.filter(isMissing);
+  if (firstMissing.length > 0 && kisCredentialsConfigured()) {
+    await new Promise((r) => setTimeout(r, 1500));
+    try {
+      const kis = await getKisUsQuotes(firstMissing);
+      for (const sym of firstMissing) {
+        const k = kis[sym.trim().toUpperCase()];
+        if (k && k.price > 0) quotes[sym] = { price: k.price, currency: "USD" };
+      }
+    } catch {
+      /* 무시 */
+    }
+  }
+
   const usPriceMissing = [
     ...new Set(
       positions
-        .filter((p) => p.currency === "USD" && p.quantity > 0 && !(typeof quotes[p.symbol]?.price === "number" && quotes[p.symbol]!.price! > 0))
+        .filter((p) => p.currency === "USD" && p.quantity > 0 && isMissing(p.symbol))
         .map((p) => p.symbol.trim().toUpperCase()),
     ),
   ];
+
+  // 원인 진단: KIS 마지막 오류 + Yahoo 단건 응답 상태
+  let usPriceDiag: string | null = null;
+  if (usPriceMissing.length > 0) {
+    const kisPart = !kisCredentialsConfigured()
+      ? "KIS 키 미설정"
+      : (getLastKisError() ?? "응답은 왔지만 가격 0(장 시간 외·미지원 종목 가능)");
+    let yahooPart = "확인 안 됨";
+    try {
+      const r = await fetch(
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(usPriceMissing[0]!)}?interval=1m&range=1d&includePrePost=true`,
+        { cache: "no-store", headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(10000) },
+      );
+      yahooPart = r.ok ? `HTTP ${r.status}(응답 정상 — 일괄 조회 시간 초과 가능)` : `HTTP ${r.status}`;
+    } catch (e) {
+      yahooPart = e instanceof Error ? e.message.slice(0, 80) : String(e);
+    }
+    usPriceDiag = `KIS: ${kisPart} / 야후: ${yahooPart}`;
+  }
 
   const usdKrw = fetchedUsd ?? FALLBACK_USD_KRW;
   const eurKrw = fetchedEur ?? FALLBACK_EUR_KRW;
@@ -130,7 +168,7 @@ async function calcOwnerValues(
   }
 
   const totalValue = Object.values(ownerValues).reduce((s, v) => s + v, 0);
-  return { ownerValues, breakdownValues, totalValue, usdKrw, stalePriceOwners, fxFallbackUsed, usPriceMissing };
+  return { ownerValues, breakdownValues, totalValue, usdKrw, stalePriceOwners, fxFallbackUsed, usPriceMissing, usPriceDiag };
 }
 
 
@@ -430,13 +468,14 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
   result.total = snaps.length;
   const today = todayKST();
   const usMissingAll = new Set<string>();
+  const usDiagAll = new Set<string>();
 
   await Promise.all(
     snaps.map(async (snap) => {
       try {
         const positions = Array.isArray(snap.positions) ? (snap.positions as Position[]) : [];
         const cashByOwner = ((snap.cash_by_owner as Record<string, CashEntry>) ?? {});
-        const { ownerValues, breakdownValues, totalValue, usdKrw, stalePriceOwners, fxFallbackUsed, usPriceMissing } = await calcOwnerValues(positions, cashByOwner);
+        const { ownerValues, breakdownValues, totalValue, usdKrw, stalePriceOwners, fxFallbackUsed, usPriceMissing, usPriceDiag } = await calcOwnerValues(positions, cashByOwner);
 
         // 미국 시세가 KIS·Yahoo 모두 실패 → 마지막 저장가로 계산된 틀린 값이므로 저장하지 않고 알림.
         // (대시보드를 열면 클라이언트가 실시간 값으로 오늘 기록을 저장한다)
@@ -444,6 +483,7 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
           result.failed++;
           result.errors.push({ syncKey: snap.sync_key, reason: `미국 시세 조회 실패(KIS·Yahoo): ${usPriceMissing.join(", ")} — 저장 보류` });
           for (const s of usPriceMissing) usMissingAll.add(s);
+          if (usPriceDiag) usDiagAll.add(usPriceDiag);
           return;
         }
 
@@ -499,7 +539,7 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
   );
 
   if (usMissingAll.size > 0) {
-    const sent = await notifySnapshotSkippedByTelegram([...usMissingAll].sort(), today);
+    const sent = await notifySnapshotSkippedByTelegram([...usMissingAll].sort(), today, { diag: [...usDiagAll].join(" | ") || undefined });
     if (!sent) result.errors.push({ syncKey: "__telegram__", reason: "저장 보류 알림 텔레그램 전송 실패/미설정" });
   }
 

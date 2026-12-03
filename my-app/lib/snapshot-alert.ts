@@ -2,7 +2,7 @@
 export async function notifySnapshotSkippedByTelegram(
   symbols: string[],
   today: string,
-  opts: { test?: boolean } = {},
+  opts: { test?: boolean; diag?: string } = {},
 ): Promise<boolean> {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
@@ -17,6 +17,7 @@ export async function notifySnapshotSkippedByTelegram(
     "⚠️ <b>일별 자산 기록 보류</b>",
     `미국 종목 시세를 KIS·야후 모두에서 받지 못해 오늘(${esc(today)}) 기록을 저장하지 않았습니다.`,
     `종목: ${esc(symbols.join(", "))}`,
+    ...(opts.diag ? [`원인: ${esc(opts.diag)}`] : []),
     retryLine,
     "오늘 안에 대시보드를 한 번 열어주시면 그 시점 값으로 저장됩니다.",
     ...(host ? [`https://${esc(host)}`] : []),

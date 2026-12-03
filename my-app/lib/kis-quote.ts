@@ -147,6 +147,12 @@ async function getToken(): Promise<string> {
   return tokenInFlight;
 }
 
+/** 최근 KIS 현재가 조회 실패 사유(진단용 — 크론 실패 알림에 표시). 비밀값은 담지 않는다. */
+let lastKisError: string | null = null;
+export function getLastKisError(): string | null {
+  return lastKisError;
+}
+
 async function fetchPriceForExcd(
   token: string,
   ticker: string,
@@ -166,8 +172,14 @@ async function fetchPriceForExcd(
     },
     cache: "no-store",
   });
-  if (!res.ok) return null;
-  const j = (await res.json()) as { output?: Record<string, unknown> };
+  if (!res.ok) {
+    const t = await res.text().catch(() => "");
+    const msg = /"msg1"\s*:\s*"([^"]*)"/.exec(t)?.[1];
+    lastKisError = `HTTP ${res.status}${msg ? ` ${msg}` : ""} (${excd})`;
+    return null;
+  }
+  const j = (await res.json()) as { output?: Record<string, unknown>; rt_cd?: string; msg1?: string };
+  if (j.rt_cd && j.rt_cd !== "0") lastKisError = `${j.msg1 ?? "rt_cd " + j.rt_cd} (${excd})`;
   const o = j.output ?? {};
   return {
     last: moneyFloat(o.last),
@@ -251,12 +263,20 @@ export async function getKisUsQuote(symbol: string): Promise<KisUsQuote | null> 
 export async function getKisUsQuotes(symbols: string[]): Promise<Record<string, KisUsQuote>> {
   const uniq = [...new Set(symbols.map((s) => (s || "").trim().toUpperCase()).filter(Boolean))];
   const out: Record<string, KisUsQuote> = {};
-  await Promise.all(
-    uniq.map(async (sym) => {
-      const q = await getKisUsQuote(sym);
-      if (q) out[sym] = q;
-    }),
-  );
+  // KIS는 초당 호출 수 제한이 있어(초과 시 "초당 거래건수 초과") 종목 수가 많으면 한꺼번에 보내지 않고 나눠 보낸다.
+  const CONCURRENCY = 5;
+  for (let i = 0; i < uniq.length; i += CONCURRENCY) {
+    await Promise.all(
+      uniq.slice(i, i + CONCURRENCY).map(async (sym) => {
+        try {
+          const q = await getKisUsQuote(sym);
+          if (q) out[sym] = q;
+        } catch (e) {
+          lastKisError = e instanceof Error ? e.message : String(e); // 토큰 발급 실패 등
+        }
+      }),
+    );
+  }
   return out;
 }
 
