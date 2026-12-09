@@ -4,6 +4,7 @@ import { parseBrokerNotification, resolveBrokerOwner } from "@/lib/broker-notifi
 import { HOLDINGS_CHART_GROUP_PRESETS, OwnerName, Position, WatchlistRow } from "@/lib/portfolio-types";
 import { cn } from "@/lib/utils";
 import { fmtInt } from "@/lib/format-money";
+import { isDomesticOnlyOwner } from "@/lib/portfolio-holdings-helpers";
 import { type RefObject, type FormEvent, type Dispatch, type SetStateAction } from "react";
 
 export type AddPositionSectionProps = {
@@ -454,7 +455,10 @@ export function AddPositionSection({
             {addOwnerTracker.length > 0 && (
               <div className="mt-3 flex flex-col gap-1.5">
                 {addOwnerTracker.map((item) => {
-                  const missing = ownerNames.filter((n) => !item.doneOwners.includes(n));
+                  // 국내 종목은 국내 전용 계좌(ISA·퇴직연금), 해외 종목은 그 외 계좌만 대상으로 본다
+                  const relevant = ownerNames.filter((n) => isDomesticOnlyOwner(n) === item.isKorean);
+                  const targets = relevant.length > 0 ? relevant : ownerNames;
+                  const missing = targets.filter((n) => !item.doneOwners.includes(n));
                   const allDone = missing.length === 0;
                   const displayLabel = item.isKorean ? item.name : item.symbol;
                   return (

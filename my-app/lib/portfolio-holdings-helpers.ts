@@ -65,3 +65,9 @@ export function fmtHoldingsAggSharePct(p: number | null): string {
   if (p === null || !Number.isFinite(p)) return "—";
   return `${p.toFixed(1)}%`;
 }
+
+/** 국내 전용 계좌(ISA·퇴직연금 IRP/DC) 여부 — 그 외(직투·자녀 계좌)는 해외 주식 전용으로 본다.
+ *  종목 추가 "아직 미입력" 알림에서 해당 없는 보유자를 빼는 용도 */
+export function isDomesticOnlyOwner(ownerName: string): boolean {
+  return /ISA|IRP|퇴직연금|(^|\s)DC(\s|$)/i.test(ownerName);
+}
