@@ -224,6 +224,9 @@ function sanitizeBuyJournalForOwners(raw: unknown, allowed: Set<string>): BuyJou
       fxRate,
       totalKrw,
       ...(e.fxPending === true ? { fxPending: true } : {}),
+      ...(e.fxPending === true && typeof e.fxAtAdd === "number" && Number.isFinite(e.fxAtAdd) && e.fxAtAdd > 0
+        ? { fxAtAdd: e.fxAtAdd }
+        : {}),
     });
   }
   return out.slice(-BUY_JOURNAL_MAX);

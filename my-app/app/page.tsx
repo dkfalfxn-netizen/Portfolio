@@ -62,6 +62,7 @@ import { purchaseCashDeduction, usdPurchaseCashPlan } from "@/lib/portfolio-calc
 import { DEFAULT_OWNER_NAMES, HoldingsAggTipRow, aggregateSymbolKeyForHoldings, chartGroupCompositionLabel, isStockRowForSymbolAggregate, sortPortfolioGridRows } from "@/lib/portfolio-holdings-helpers";
 import { CashByOwner, DEFAULT_CASH_BY_OWNER, DEFAULT_POSITIONS, applyPositionUpsert, isValidPosition, loadCashByOwner, loadPositions, makePositionKey, mergeCashBundleDisplayEntries, mergeDuplicatePositions } from "@/lib/portfolio-positions";
 import { HoldingsSortMode, buildHoldingsGroupBlocks, defaultHoldingsSort, inferOwnerNamesFromSyncPayload, loadBuyJournal, loadDailySnapshots, loadHoldingsSort, loadOwnerNames, loadSellLog, normalizeOwnerNames, safeSetItem, saveDailySnapshot } from "@/lib/portfolio-storage";
+import { applyFxSettlementToPositions } from "@/lib/portfolio-fx-settlement";
 import { CONFLICT_AUTO_PUSH_IF_SYNCED_WITHIN_MS, FLUSH_SENT_AT_KEY, canMarkAutoMigrationKeep, formatKstForConflict, isLocalPortfolioCacheCleared, isServerSnapshotNewerThanLocal, isUsTradingDayPollWindow, normalizeBuyJournalStrict, normalizeCashStrict, normalizeHoldingsSortStrict, normalizeSellLogStrict, positionsWithLivePrices, recordAutoMigrationKeep } from "@/lib/portfolio-sync-helpers";
 import { AGG_ALERT_COLUMN_VISIBLE_KEY, AUTO_SYNC_STORAGE, BUY_JOURNAL_KEY, BUY_JOURNAL_MAX, BuyJournalEntry, CASH_CHECK_EPS, CASH_STORAGE_KEY, DAILY_SNAPSHOTS_KEY, DailyLiveChange, DailySnapshot, HOLDINGS_ALERT_COLUMN_VISIBLE_KEY, HOLDINGS_SORT_STORAGE_KEY, HistoryResponse, LAST_SELL_LOG_SYNC_TS_KEY, LAST_SYNC_TS_KEY, LEGACY_POSITIONS_STORAGE_KEY, MarketResponse, OWNER_NAMES_STORAGE_KEY, OwnerName, Position, SELL_LOG_DIRTY_KEY, SELL_LOG_KEY, SNAPSHOT_PUSHED_DATE_KEY, SNAPSHOT_PUSHED_TOTAL_KEY, STORAGE_KEY, SYNC_KEY_STORAGE, SellLogEntry, TRADING_FEE_RATE, TelegramTestResult, WATCHLIST_OWNER_ALL, WatchlistRow } from "@/lib/portfolio-types";
 import {
@@ -620,24 +621,11 @@ export default function Home() {
         }
         if (cancelled || Object.keys(rateByDate).length === 0) return;
         let anyChange = false;
+        // 새 종목은 매입환율 교체, 기존 종목 추가 매수분은 비중만큼 보정 (lib/portfolio-fx-settlement)
         setPositions((prev) => {
-          let changed = false;
-          const next = prev.map((p) => {
-            if (
-              p.purchaseFxPending &&
-              p.currency === "USD" &&
-              typeof p.purchaseDate === "string" &&
-              rateByDate[p.purchaseDate] != null
-            ) {
-              changed = true;
-              const { purchaseFxPending: _drop, ...rest } = p;
-              void _drop;
-              return { ...rest, purchaseUsdKrw: rateByDate[p.purchaseDate] };
-            }
-            return p;
-          });
-          if (changed) anyChange = true;
-          return changed ? next : prev;
+          const res = applyFxSettlementToPositions(prev, buyJournal, rateByDate);
+          if (res.changed) anyChange = true;
+          return res.positions;
         });
         setBuyJournal((prev) => {
           let changed = false;
@@ -645,8 +633,9 @@ export default function Home() {
             if (b.fxPending && b.currency === "USD" && rateByDate[b.date] != null) {
               changed = true;
               const fx = rateByDate[b.date];
-              const { fxPending: _drop, ...rest } = b;
+              const { fxPending: _drop, fxAtAdd: _dropAtAdd, ...rest } = b;
               void _drop;
+              void _dropAtAdd;
               return { ...rest, fxRate: fx, totalKrw: b.qty * b.buyPrice * fx };
             }
             return b;
@@ -3680,7 +3669,7 @@ export default function Home() {
         currency: form.currency,
         fxRate: fx,
         totalKrw,
-        ...(usdFxPending && form.currency === "USD" ? { fxPending: true } : {}),
+        ...(usdFxPending && form.currency === "USD" ? { fxPending: true, fxAtAdd: fx } : {}),
       };
     });
 
@@ -3790,7 +3779,16 @@ export default function Home() {
           currency: t.currency,
           fxRate: fx,
           totalKrw: t.currency === "KRW" ? t.qty * t.price : t.qty * t.price * fx,
-          ...(t.currency === "USD" && /^\d{4}-\d{2}-\d{2}$/.test(t.date) ? { fxPending: true } : {}),
+          ...(t.currency === "USD" && /^\d{4}-\d{2}-\d{2}$/.test(t.date)
+            ? {
+                fxPending: true,
+                // 이 경로는 기존 보유 종목에 합칠 때 매입환율을 그대로 두므로,
+                // 추가분은 "기존 매입환율"로 섞여 있는 셈 → 그 값을 기준으로 정산 보정
+                fxAtAdd:
+                  positions.find((p) => p.owner === owner && p.symbol === symbol && p.currency === "USD")
+                    ?.purchaseUsdKrw ?? fx,
+              }
+            : {}),
         };
       });
       setBuyJournal((prev) => [...prev, ...newBuys].slice(-BUY_JOURNAL_MAX));
@@ -3874,6 +3872,27 @@ export default function Home() {
     if (!sym || !nm) return;
     if (!Number.isFinite(q) || q <= 0) return;
     if (!Number.isFinite(a) || a <= 0) return;
+    // 매입환율을 직접 고쳤으면 이 종목의 추가 매수 정산 보정도 멈춘다(자동 보정이 덮어쓰지 않도록)
+    const editedPos = editingRowIndex != null ? positions[editingRowIndex] : undefined;
+    if (
+      editedPos &&
+      editedPos.currency === "USD" &&
+      Number.isFinite(px) &&
+      px > 0 &&
+      Math.abs(px - (editedPos.purchaseUsdKrw ?? 0)) > 1e-6
+    ) {
+      setBuyJournal((prev) => {
+        let changed = false;
+        const next = prev.map((b) => {
+          if (b.fxAtAdd == null || b.owner !== editedPos.owner || b.symbol !== editedPos.symbol) return b;
+          changed = true;
+          const { fxAtAdd: _dropAtAdd, ...rest } = b;
+          void _dropAtAdd;
+          return rest;
+        });
+        return changed ? next : prev;
+      });
+    }
     setPositions((prev) =>
       prev.map((p, idx) => {
         if (idx !== editingRowIndex) return p;

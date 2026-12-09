@@ -158,6 +158,9 @@ export type BuyJournalEntry = {
   totalKrw: number;
   /** USD 매수 정산환율(T+2 09:00) 미확정 — 현재환율 임시. 정산 후 fxRate·totalKrw 자동 보정되면 해제 */
   fxPending?: boolean;
+  /** 정산 대기 중인 USD 매수분이 보유표 매입환율에 섞여 들어간 환율(추가 당시 환율).
+   *  정산 시 (정산환율 − fxAtAdd) × 비중만큼 보유표 매입환율을 보정하는 데 쓰고, 정산되면 제거 */
+  fxAtAdd?: number;
 };
 
 /** 텔레그램 테스트 발송 API 응답 */
