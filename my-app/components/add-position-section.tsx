@@ -349,7 +349,7 @@ export function AddPositionSection({
                   min="0.000001"
                   step="any"
                   className="rounded-md border bg-background px-3 py-2 text-sm"
-                  placeholder={`매입 USD/KRW (예: ${fmtInt(usdKrw)})`}
+                  placeholder={`매입 환율 (비우면 2영업일 뒤 자동 · 현재 ${fmtInt(usdKrw)})`}
                   value={form.purchaseUsdKrw}
                   onChange={(e) => {
                     addFormFxManualRef.current = true;

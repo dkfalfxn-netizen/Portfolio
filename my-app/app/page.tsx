@@ -919,8 +919,9 @@ export default function Home() {
 
         const usdFilled = prev.purchaseUsdKrw.trim() !== "";
         const eurFilled = prev.purchaseEurKrw.trim() !== "";
-        const purchaseUsdDefault =
-          prev.currency === "USD" && usdFilled ? prev.purchaseUsdKrw : String(Math.round(usdKrw));
+        // USD 매입환율은 자동으로 채우지 않는다 — 비워 두면 현재환율로 임시 저장 후
+        // 매수 2영업일 뒤 09:00 KST 정산환율로 자동 보정된다(직접 입력한 값만 확정 취급).
+        const purchaseUsdDefault = prev.currency === "USD" && usdFilled ? prev.purchaseUsdKrw : "";
         const purchaseEurDefault =
           prev.currency === "EUR" && eurFilled ? prev.purchaseEurKrw : String(Math.round(eurKrw));
 
@@ -933,7 +934,7 @@ export default function Home() {
         };
       });
     },
-    [usdKrw, eurKrw],
+    [eurKrw],
   );
 
   /** 기존 보유 티커·종목명 — 커스텀 자동완성( datalist 대신 ) */
