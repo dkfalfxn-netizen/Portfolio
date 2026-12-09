@@ -119,6 +119,10 @@ export function normalizeSellLogStrict(
  */
 export const CONFLICT_AUTO_PUSH_IF_SYNCED_WITHIN_MS = 60 * 60_000;
 
+/** 탭 종료·숨김 시 즉시 저장을 보낸 시각(이 기기 전용 표식) — 응답을 못 받고 닫힌 뒤 다시 열었을 때
+ *  서버의 그 저장을 "다른 기기 저장"으로 오인해 충돌창을 띄우지 않기 위함 */
+export const FLUSH_SENT_AT_KEY = "portfolio_flush_sent_at_v1";
+
 /** 자동 이행(매수저널·알림 보존) 플래그 최소 재시도 간격 — 업로드가 계속 실패해도 push 폭주 방지 */
 export const AUTO_KEEP_AT_KEY = "portfolio_auto_migration_keep_at_v1";
 export const AUTO_KEEP_MIN_INTERVAL_MS = 10 * 60_000;

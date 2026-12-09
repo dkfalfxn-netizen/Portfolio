@@ -62,7 +62,7 @@ import { purchaseCashDeduction, usdPurchaseCashPlan } from "@/lib/portfolio-calc
 import { DEFAULT_OWNER_NAMES, HoldingsAggTipRow, aggregateSymbolKeyForHoldings, chartGroupCompositionLabel, isStockRowForSymbolAggregate, sortPortfolioGridRows } from "@/lib/portfolio-holdings-helpers";
 import { CashByOwner, DEFAULT_CASH_BY_OWNER, DEFAULT_POSITIONS, applyPositionUpsert, isValidPosition, loadCashByOwner, loadPositions, makePositionKey, mergeCashBundleDisplayEntries, mergeDuplicatePositions } from "@/lib/portfolio-positions";
 import { HoldingsSortMode, buildHoldingsGroupBlocks, defaultHoldingsSort, inferOwnerNamesFromSyncPayload, loadBuyJournal, loadDailySnapshots, loadHoldingsSort, loadOwnerNames, loadSellLog, normalizeOwnerNames, safeSetItem, saveDailySnapshot } from "@/lib/portfolio-storage";
-import { CONFLICT_AUTO_PUSH_IF_SYNCED_WITHIN_MS, canMarkAutoMigrationKeep, formatKstForConflict, isLocalPortfolioCacheCleared, isServerSnapshotNewerThanLocal, isUsTradingDayPollWindow, normalizeBuyJournalStrict, normalizeCashStrict, normalizeHoldingsSortStrict, normalizeSellLogStrict, positionsWithLivePrices, recordAutoMigrationKeep } from "@/lib/portfolio-sync-helpers";
+import { CONFLICT_AUTO_PUSH_IF_SYNCED_WITHIN_MS, FLUSH_SENT_AT_KEY, canMarkAutoMigrationKeep, formatKstForConflict, isLocalPortfolioCacheCleared, isServerSnapshotNewerThanLocal, isUsTradingDayPollWindow, normalizeBuyJournalStrict, normalizeCashStrict, normalizeHoldingsSortStrict, normalizeSellLogStrict, positionsWithLivePrices, recordAutoMigrationKeep } from "@/lib/portfolio-sync-helpers";
 import { AGG_ALERT_COLUMN_VISIBLE_KEY, AUTO_SYNC_STORAGE, BUY_JOURNAL_KEY, BUY_JOURNAL_MAX, BuyJournalEntry, CASH_CHECK_EPS, CASH_STORAGE_KEY, DAILY_SNAPSHOTS_KEY, DailyLiveChange, DailySnapshot, HOLDINGS_ALERT_COLUMN_VISIBLE_KEY, HOLDINGS_SORT_STORAGE_KEY, HistoryResponse, LAST_SELL_LOG_SYNC_TS_KEY, LAST_SYNC_TS_KEY, LEGACY_POSITIONS_STORAGE_KEY, MarketResponse, OWNER_NAMES_STORAGE_KEY, OwnerName, Position, SELL_LOG_DIRTY_KEY, SELL_LOG_KEY, SNAPSHOT_PUSHED_DATE_KEY, SNAPSHOT_PUSHED_TOTAL_KEY, STORAGE_KEY, SYNC_KEY_STORAGE, SellLogEntry, TRADING_FEE_RATE, TelegramTestResult, WATCHLIST_OWNER_ALL, WatchlistRow } from "@/lib/portfolio-types";
 import {
   calculateBollingerSignal,
@@ -2077,7 +2077,19 @@ export default function Home() {
             const t = Date.parse(lastSyncTs);
             return Number.isFinite(t) ? Date.now() - t : Number.POSITIVE_INFINITY;
           })();
-          if (localChangedAtRaw.length === 0) {
+          const flushSentAt = Date.parse(window.localStorage.getItem(FLUSH_SENT_AT_KEY) ?? "");
+          const serverAtMs = Date.parse(serverTs);
+          if (
+            Number.isFinite(flushSentAt) &&
+            Number.isFinite(serverAtMs) &&
+            serverAtMs - flushSentAt > -60_000 &&
+            serverAtMs - flushSentAt < 120_000
+          ) {
+            // 서버의 "더 최신" 저장이 이 기기가 탭을 닫으며 보낸 즉시 저장(응답을 못 받고 종료)으로 보임
+            // → 다른 기기와의 충돌이 아니므로 묻지 않고 이 기기 데이터를 다시 올려 동기 시각만 맞춘다.
+            window.localStorage.removeItem(FLUSH_SENT_AT_KEY);
+            conflictChoice = "push";
+          } else if (localChangedAtRaw.length === 0) {
             // 수정 시각 기록이 없는 플래그 = 매수저널·알림설정 자동 이행(사용자 수정 아님).
             // 묻지 않고 서버 최신을 따른다 — "취소를 눌러도 충돌창이 계속 뜨는" 반복 방지.
             // (적용 후 자동 이행 데이터는 auto-push가 조용히 다시 서버에 올린다)
@@ -2689,6 +2701,89 @@ export default function Home() {
       window.removeEventListener("focus", onVisible);
     };
   }, [isHydrated, syncReady, autoSync, cloudSyncKey, positions, cashByOwner, holdingsSortByOwner, sellLog, buyJournal, ownerNames, syncBusy, syncWithServerForKey]);
+
+  // ── 탭을 닫거나 숨기는 순간 미저장 변경 즉시 업로드 ──
+  // 자동 저장은 수정 2~3초 뒤에 나가므로, 그 전에 탭을 닫거나 다른 앱으로 넘어가면
+  // 서버에 안 올라가 다른 기기에서 예전 기록이 보였다. 숨김/종료 시점에 한 번 더 올린다.
+  // 며칠 묵은 탭이 최신 서버 데이터를 덮어쓰지 않도록, 최근(1시간 내) 동기화된 기기에서만 동작한다
+  // (그보다 오래된 기기는 기존 충돌 확인 플로우에 맡김).
+  const flushPayloadRef = useRef<(() => Record<string, unknown>) | null>(null);
+  useEffect(() => {
+    flushPayloadRef.current = () => ({
+      action: "push",
+      key: cloudSyncKey,
+      positions: positionsWithLivePrices(positions, marketQuery.data?.quotes),
+      cashByOwner,
+      holdingsSortByOwner,
+      sellLogByOwner: sellLog,
+      buyJournal,
+      ownerNames,
+      targetStockWeightByOwner: loadAllTargetStockWeights(),
+      ownerScratchpadByOwner: loadAllOwnerScratchpads(),
+      rebalanceCalculatorByOwner: buildRebalanceCalculatorByOwnerFromLocal(),
+      usdKrw: fxRef.current.usd,
+      eurKrw: fxRef.current.eur,
+      ...getAlertThresholdsPayload(),
+    });
+  });
+  useEffect(() => {
+    if (!isHydrated || !syncReady || !autoSync || cloudSyncKey.length < 8) return;
+    const flush = () => {
+      if (window.localStorage.getItem(HAS_LOCAL_CHANGES_KEY) !== "1") return;
+      // 사용자 수정이 아닌 자동 이행 플래그(수정 시각 없음)는 평소 자동 저장에 맡긴다
+      if (!(window.localStorage.getItem(LOCAL_CHANGES_AT_KEY) ?? "").trim()) return;
+      const lastSyncMs = Date.parse(window.localStorage.getItem(LAST_SYNC_TS_KEY) ?? "");
+      if (!Number.isFinite(lastSyncMs) || Date.now() - lastSyncMs >= CONFLICT_AUTO_PUSH_IF_SYNCED_WITHIN_MS) return;
+      const build = flushPayloadRef.current;
+      if (!build) return;
+      let body: string;
+      try {
+        body = JSON.stringify(build());
+      } catch {
+        return;
+      }
+      if (pushDebounceRef.current) clearTimeout(pushDebounceRef.current);
+      const changedAtWhenSent = window.localStorage.getItem(LOCAL_CHANGES_AT_KEY) ?? "";
+      safeSetItem(FLUSH_SENT_AT_KEY, new Date().toISOString());
+      // keepalive: 탭이 닫혀도 요청이 끝까지 전송됨(본문 64KB 제한 — 넘으면 일반 요청으로 시도)
+      const keepalive = new Blob([body]).size < 60_000;
+      void fetch("/api/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+        keepalive,
+      })
+        .then(async (r) => {
+          if (!r.ok) return;
+          const j = (await r.json().catch(() => ({}))) as { updated_at?: string };
+          const pushedTs = j.updated_at ?? new Date().toISOString();
+          safeSetItem(LAST_SYNC_TS_KEY, pushedTs);
+          safeSetItem(LAST_SELL_LOG_SYNC_TS_KEY, pushedTs);
+          window.localStorage.removeItem(FLUSH_SENT_AT_KEY);
+          setLastSyncedAt(pushedTs);
+          setLastSellLogSyncedAt(pushedTs);
+          // 전송 후 그 사이 또 수정했다면 플래그를 남겨 다음 자동 저장이 올리게 한다
+          if ((window.localStorage.getItem(LOCAL_CHANGES_AT_KEY) ?? "") === changedAtWhenSent) {
+            window.localStorage.removeItem(SELL_LOG_DIRTY_KEY);
+            clearLocalChanged();
+            setSellLogDirty(false);
+            setSyncMessage("서버에 자동 저장했습니다.");
+          }
+        })
+        .catch(() => {
+          // 실패 시 플래그가 남아 있으므로 다음에 열 때 다시 올라간다
+        });
+    };
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, [isHydrated, syncReady, autoSync, cloudSyncKey]);
 
   async function handlePullCloud() {
     const key = cloudSyncKey.trim();
