@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getKisEtfComponents } from "@/lib/kis-quote";
 import { toYahooSymbol } from "@/lib/finance-symbols";
+import { fetchYahooChartQuote } from "@/lib/yahoo-chart-quote";
 
 export type EtfHoldingQuote = {
   symbol: string;
@@ -154,28 +155,15 @@ async function fetchTopHoldings(
   return holdings;
 }
 
+/**
+ * 구성 종목 현재가·전일 종가 — 대시보드(/api/market)와 같은 규칙(fetchYahooChartQuote)을 쓴다.
+ * (예전엔 range=5d 일봉의 chartPreviousClose를 썼는데, 이 값은 "5일 범위 시작 전 종가"라
+ *  일일 변동 대신 약 1주 변동이 표시됐다)
+ */
 async function fetchQuote(symbol: string): Promise<{ price: number | null; previousClose: number | null }> {
   try {
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
-      symbol,
-    )}?interval=1d&range=5d`;
-    const res = await fetch(url, {
-      method: "GET",
-      cache: "no-store",
-      headers: { "User-Agent": YAHOO_UA },
-    });
-    if (!res.ok) return { price: null, previousClose: null };
-    const data = (await res.json()) as {
-      chart?: { result?: Array<{ meta?: Record<string, unknown> }> };
-    };
-    const meta = data.chart?.result?.[0]?.meta;
-    const num = (k: string) => {
-      const v = meta?.[k];
-      return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
-    };
-    const price = num("regularMarketPrice");
-    const previousClose = num("chartPreviousClose") ?? num("previousClose");
-    return { price, previousClose };
+    const q = await fetchYahooChartQuote(symbol);
+    return { price: q?.price ?? null, previousClose: q?.previousClose ?? null };
   } catch {
     return { price: null, previousClose: null };
   }
