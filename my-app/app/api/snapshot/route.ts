@@ -3,7 +3,7 @@ import { createSupabaseAdmin } from "@/lib/supabase/admin";
 import { fetchPrices } from "@/lib/market-prices";
 import { getKisUsQuotes, getLastKisError, kisCredentialsConfigured } from "@/lib/kis-quote";
 import { todayKST } from "@/lib/date-utils";
-import { notifySnapshotSkippedByTelegram } from "@/lib/snapshot-alert";
+import { notifySnapshotSkippedByTelegram, notifyCronHealthByTelegram, cronHealthLines } from "@/lib/snapshot-alert";
 
 /**
  * 저장 주체별 기록 시각 표시(서버 자동 기록 vs 대시보드 저장).
@@ -522,6 +522,38 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
   const alertSyncKey = process.env.TELEGRAM_ALERT_SYNC_KEY?.trim() ?? "";
   // 본인 키를 먼저, 키마다 차례로 처리 — 여러 키를 동시에 조회하면 KIS 초당 호출 제한에 걸린다.
   const ordered = [...snaps].sort((a, b) => Number(b.sync_key === alertSyncKey) - Number(a.sync_key === alertSyncKey));
+
+  // ── 크론 건강 점검(본인 키만): 이번 실행 전 오늘·어제 서버 자동 기록이 있었는지 ──
+  // 16:05(1차)·17:05(2차) 두 번 도는데, 1차가 빠지거나 실패했으면 2차가, 어제 기록이 통째로 없으면
+  // 오늘 첫 실행이 텔레그램으로 알린다. (무료 플랜 전환 등으로 크론이 안 돌거나 늦는 것을 잡기 위함)
+  const kstHourNow = new Date(Date.now() + 9 * 3600 * 1000).getUTCHours();
+  const isSecondRun = kstHourNow >= 17;
+  const yesterday = (() => {
+    const d = new Date(`${today}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
+  })();
+  let healthBefore: { today: boolean; yesterday: boolean; yesterdayClient: boolean } | null = null;
+  if (alertSyncKey && snaps.some((s) => s.sync_key === alertSyncKey)) {
+    try {
+      const { data: hRows, error: hErr } = await admin
+        .from("portfolio_daily_snapshots")
+        .select("date, cron_recorded_at, client_recorded_at")
+        .eq("sync_key", alertSyncKey)
+        .in("date", [today, yesterday]);
+      if (!hErr) {
+        const byDate = new Map((hRows ?? []).map((r) => [r.date as string, r as { cron_recorded_at: string | null; client_recorded_at: string | null }]));
+        healthBefore = {
+          today: !!byDate.get(today)?.cron_recorded_at,
+          yesterday: !!byDate.get(yesterday)?.cron_recorded_at,
+          yesterdayClient: !!byDate.get(yesterday)?.client_recorded_at,
+        };
+      }
+    } catch {
+      // 컬럼 없음 등 — 점검 생략
+    }
+  }
+  let alertKeySaved = false;
   const processSnap = async (snap: (typeof snaps)[number]) => {
       try {
         const positions = Array.isArray(snap.positions) ? (snap.positions as Position[]) : [];
@@ -581,6 +613,7 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
           }
         }
         await markRecordedBy(admin, snap.sync_key, today, "cron");
+        if (snap.sync_key === alertSyncKey) alertKeySaved = true;
         result.succeeded++;
       } catch (e) {
         result.failed++;
@@ -595,6 +628,14 @@ export async function saveAllSnapshots(): Promise<SaveAllSnapshotsResult> {
   if (usMissingAll.size > 0) {
     const sent = await notifySnapshotSkippedByTelegram([...usMissingAll].sort(), today, { diag: [...usDiagAll].join(" | ") || undefined });
     if (!sent) result.errors.push({ syncKey: "__telegram__", reason: "저장 보류 알림 텔레그램 전송 실패/미설정" });
+  }
+
+  if (healthBefore) {
+    const lines = cronHealthLines({ today, yesterday, isSecondRun, before: healthBefore, alertKeySaved });
+    if (lines.length > 0) {
+      const sent = await notifyCronHealthByTelegram(lines);
+      if (!sent) result.errors.push({ syncKey: "__telegram__", reason: "크론 점검 알림 텔레그램 전송 실패/미설정" });
+    }
   }
 
   return result;
