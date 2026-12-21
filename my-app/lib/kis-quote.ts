@@ -20,6 +20,8 @@ export type KisUsQuote = {
   changeRate: number;
   volume: number;
   asOf: string;
+  /** 프리·애프터 시간에 KIS 분봉 최신 체결가로 채운 값이면 세션 표시. (없으면 현재체결가 API 값) */
+  extended?: "pre" | "post";
 };
 
 function kisBaseUrl(): string {
@@ -50,6 +52,30 @@ export function usMarketSession(): "regular" | "extended" {
   const mm = Number(parts.find((p) => p.type === "minute")?.value ?? "0");
   const etMin = (hh % 24) * 60 + mm;
   return etMin >= 4 * 60 && etMin < 20 * 60 ? "regular" : "extended";
+}
+
+/** 미국 프리(04:00~09:30 ET)·애프터(16:00~20:00 ET) 시간이면 그 구분, 아니면 null. 평일만. */
+export function usExtendedHoursNow(now: Date = new Date()): "pre" | "post" | null {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+  const wd = parts.find((p) => p.type === "weekday")?.value ?? "";
+  if (wd === "Sat" || wd === "Sun") return null;
+  const hh = Number(parts.find((p) => p.type === "hour")?.value ?? "0");
+  const mm = Number(parts.find((p) => p.type === "minute")?.value ?? "0");
+  const etMin = (hh % 24) * 60 + mm;
+  if (etMin >= 4 * 60 && etMin < 9 * 60 + 30) return "pre";
+  if (etMin >= 16 * 60 && etMin < 20 * 60) return "post";
+  return null;
+}
+
+/** 미국 동부 날짜 YYYYMMDD */
+function etYmd(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(now).replace(/-/g, "");
 }
 
 const REGULAR_TRY_ORDER = ["NAS", "NYS", "AMS"];
@@ -251,6 +277,11 @@ export async function getKisUsQuote(symbol: string): Promise<KisUsQuote | null> 
       const r = await fetchPriceForExcd(token, sym, excd);
       if (r && r.last > 0) {
         lastGoodExcd.set(cacheKey, excd);
+        // 프리·애프터: 현재체결가 API는 정규장 종가에 머문다 → 분봉의 최신 체결가로 대체
+        if (session === "regular") {
+          const ext = await getKisExtendedHoursQuote(token, sym, excd).catch(() => null);
+          if (ext) return ext;
+        }
         return {
           symbol: sym,
           excd,
@@ -267,6 +298,71 @@ export async function getKisUsQuote(symbol: string): Promise<KisUsQuote | null> 
     }
   }
   return null;
+}
+
+/** 종목별 "오늘(ET) 이전 마지막 정규장 종가" 캐시 — 하루 한 번만 조회 */
+const prevRegularCloseCache = new Map<string, { etDate: string; close: number }>();
+
+/** 오늘(ET) 이전 마지막 정규장 종가 — KIS 기간별시세. 프리·애프터 등락률의 기준(대시보드 야후 규칙과 같음) */
+async function getPrevRegularClose(token: string, sym: string, excd: string): Promise<number | null> {
+  const today = etYmd();
+  const hit = prevRegularCloseCache.get(`${excd}:${sym}`);
+  if (hit && hit.etDate === today) return hit.close;
+  const url =
+    `${kisBaseUrl()}/uapi/overseas-price/v1/quotations/dailyprice` +
+    `?AUTH=&EXCD=${encodeURIComponent(excd)}&SYMB=${encodeURIComponent(sym)}&GUBN=0&BYMD=&MODP=0`;
+  const res = await fetch(url, {
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      authorization: `Bearer ${token}`,
+      appkey: kisAppKey(),
+      appsecret: kisAppSecret(),
+      tr_id: "HHDFS76240000",
+      custtype: "P",
+    },
+    cache: "no-store",
+  });
+  if (!res.ok) return null;
+  const j = (await res.json()) as { output2?: Array<Record<string, unknown>> };
+  let best: { ymd: string; close: number } | null = null;
+  for (const row of j.output2 ?? []) {
+    const ymd = String(row.xymd ?? "");
+    const c = moneyFloat(row.clos);
+    if (!/^\d{8}$/.test(ymd) || !(c > 0) || ymd >= today) continue;
+    if (!best || ymd > best.ymd) best = { ymd, close: c };
+  }
+  if (!best) return null;
+  prevRegularCloseCache.set(`${excd}:${sym}`, { etDate: today, close: best.close });
+  return best.close;
+}
+
+/**
+ * 프리·애프터 시간이면 KIS 분봉(해외주식분봉조회, 프리·애프터 체결 포함)의 최신 체결가로 시세를 만든다.
+ * 오늘(ET) 체결이 아직 없거나(프리 직후 등) 조회 실패면 null → 기존 현재체결가 값을 쓴다.
+ */
+async function getKisExtendedHoursQuote(token: string, sym: string, excd: string): Promise<KisUsQuote | null> {
+  const ext = usExtendedHoursNow();
+  if (!ext) return null;
+  const rows = await fetchMinutePage(token, sym, excd, "", 5);
+  const newest = rows[0];
+  if (!newest || newest.xymd !== etYmd() || !(newest.last > 0)) return null;
+  const prevClose = await getPrevRegularClose(token, sym, excd).catch(() => null);
+  if (!prevClose) return null;
+  const change = newest.last - prevClose;
+  // 분봉 시각(한국시간 kymd/khms) → ISO
+  const k = `${newest.kymd.slice(0, 4)}-${newest.kymd.slice(4, 6)}-${newest.kymd.slice(6, 8)}T${newest.khms.slice(0, 2)}:${newest.khms.slice(2, 4)}:${newest.khms.slice(4, 6)}+09:00`;
+  const t = Date.parse(k);
+  return {
+    symbol: sym,
+    excd,
+    price: newest.last,
+    prevClose,
+    change,
+    changeRate: (change / prevClose) * 100,
+    volume: 0,
+    asOf: (Number.isFinite(t) ? new Date(t) : new Date()).toISOString().replace(/\.\d{3}Z$/, "Z"),
+    extended: ext,
+  };
 }
 
 /** 여러 종목 일괄 조회. {SYMBOL: quote} 맵 반환(시세 없는 종목은 생략). */
@@ -310,11 +406,12 @@ async function fetchMinutePage(
   ticker: string,
   excd: string,
   keyb: string,
+  nrec = 120,
 ): Promise<KisMinuteRow[]> {
   const url =
     `${kisBaseUrl()}/uapi/overseas-price/v1/quotations/inquire-time-itemchartprice` +
     `?AUTH=&EXCD=${encodeURIComponent(excd)}&SYMB=${encodeURIComponent(ticker)}` +
-    `&NMIN=1&PINC=1&NEXT=${keyb ? "1" : ""}&NREC=120&FILL=&KEYB=${keyb}`;
+    `&NMIN=1&PINC=1&NEXT=${keyb ? "1" : ""}&NREC=${nrec}&FILL=&KEYB=${keyb}`;
   const res = await fetch(url, {
     headers: {
       "content-type": "application/json; charset=utf-8",

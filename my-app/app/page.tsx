@@ -843,7 +843,7 @@ export default function Home() {
   // 미국 주간거래(데이마켓) 실시간 현재가 — 같은 앱의 서버리스 라우트 /api/overseas/daytime-price를 4초 폴링해 덮어씀.
   // 키: 티커(대문자). KIS env 미설정 시 라우트가 503 → 조용히 기존 Yahoo 시세 유지.
   const [daytimeQuotes, setDaytimeQuotes] = useState<
-    Record<string, { price: number; prevClose: number | null; asOf: string }>
+    Record<string, { price: number; prevClose: number | null; asOf: string; extended?: "pre" | "post" }>
   >({});
 
   useEffect(() => {
@@ -868,7 +868,7 @@ export default function Home() {
         );
         if (!r.ok || cancelled) return;
         const j = (await r.json()) as {
-          quotes?: Record<string, { price?: number; prevClose?: number; asOf?: string }>;
+          quotes?: Record<string, { price?: number; prevClose?: number; asOf?: string; extended?: "pre" | "post" }>;
         };
         const quotes = j.quotes ?? {};
         setDaytimeQuotes((prev) => {
@@ -879,8 +879,9 @@ export default function Home() {
             // KIS 전일종가(base)도 보관 — 전일대비/등락률을 가격과 같은 출처로 계산.
             const pc = typeof q.prevClose === "number" && q.prevClose > 0 ? q.prevClose : null;
             const cur = prev[sym];
-            if (cur && cur.price === q.price && cur.prevClose === pc && cur.asOf === (q.asOf ?? "")) continue;
-            next[sym] = { price: q.price, prevClose: pc, asOf: q.asOf ?? "" };
+            const ext = q.extended === "pre" || q.extended === "post" ? q.extended : undefined;
+            if (cur && cur.price === q.price && cur.prevClose === pc && cur.asOf === (q.asOf ?? "") && cur.extended === ext) continue;
+            next[sym] = { price: q.price, prevClose: pc, asOf: q.asOf ?? "", ...(ext ? { extended: ext } : {}) };
             changed = true;
           }
           return changed ? next : prev; // 변화 없으면 리렌더 방지
@@ -1071,6 +1072,7 @@ export default function Home() {
         yahooPrice: q?.price,
         yahooState: q?.marketState,
         kisPrice: daytimePrice,
+        kisExtended: !!daytimeQuote?.extended,
       });
       const usingDaytime = liveSource === "kis";
       /** 데이장(BlueOcean, 20:00~04:00 ET = 한국 낮) KIS 가격 사용 중 — 미국 일요일 밤(=한국 월요일 낮)도 포함 */

@@ -37,9 +37,13 @@ export function chooseUsLiveSource(args: {
   yahooPrice: number | null | undefined;
   yahooState: YahooMarketState | undefined;
   kisPrice: number | null | undefined;
+  /** KIS 값이 프리·애프터 분봉 최신 체결가인가(서버가 표시) */
+  kisExtended?: boolean;
   now?: Date;
 }): LivePriceSource {
-  const { yahooPrice, yahooState, kisPrice, now } = args;
+  const { yahooPrice, yahooState, kisPrice, kisExtended, now } = args;
+  // 프리·애프터: KIS 분봉 최신 체결가가 있으면 우선(야후 실패·지연과 무관하게)
+  if (kisExtended && valid(kisPrice)) return "kis";
   // 데이장(BlueOcean) 시간(20:00~04:00 ET)은 실제 프리·애프터와 겹치지 않는다.
   // 야후 marketState가 직전 세션 기준(POST 등)으로 남아 있어도 KIS 데이장가를 우선한다.
   if (isBlueOceanOvernightOpen(now) && valid(kisPrice)) return "kis";
