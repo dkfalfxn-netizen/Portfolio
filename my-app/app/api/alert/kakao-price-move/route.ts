@@ -3,6 +3,7 @@ import { createSupabaseAdmin } from "@/lib/supabase/admin";
 import { fetchPrices } from "@/lib/market-prices";
 import { getKisUsQuote } from "@/lib/kis-quote";
 import { chooseUsLiveSource } from "@/lib/live-price";
+import { scanChartEvents } from "@/lib/chart-signal-scan";
 import { fetchYahooChartQuote } from "@/lib/yahoo-chart-quote";
 import {
   buildTelegramBriefingHtml,
@@ -199,6 +200,8 @@ async function fetchQuoteForSymbol(input: string): Promise<Quote> {
   if (kis) return kis;
   return fetchYahooQuote(toYahooSymbol(s));
 }
+
+const escapeChartHtml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 async function sendTelegramMessage(text: string): Promise<{ ok: boolean; error?: string }> {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -632,6 +635,28 @@ export async function GET(req: NextRequest) {
     });
   }
 
+  // 차트 변화(일봉 종가 기준) — 06:10은 미국 종목, 15:40은 국내 종목. 변화 있는 종목만 브리핑 끝에 붙인다.
+  let chartSection = "";
+  const chartMarket = usCloseSlot ? "US" : briefingSlot === "1540" ? "KR" : null;
+  if (chartMarket) {
+    try {
+      const nameBySym = new Map<string, string>();
+      for (const it of items) {
+        const g = marketGroupOfSymbol(it.symbol);
+        if ((chartMarket === "US") === (g === "OVERSEAS")) nameBySym.set(it.symbol.trim().toUpperCase(), it.name);
+      }
+      const scan = await scanChartEvents([...nameBySym.keys()], chartMarket);
+      const lines = Object.entries(scan.events).map(([sym, evs]) => {
+        const label = chartMarket === "KR" ? (nameBySym.get(sym) ?? sym) : sym;
+        const mark = evs.every((e) => e.tone === "up") ? "🔺" : evs.every((e) => e.tone === "down") ? "🔻" : "↕️";
+        return `${mark} ${escapeChartHtml(label)} — ${evs.map((e) => escapeChartHtml(e.label)).join(" · ")}`;
+      });
+      if (lines.length > 0) chartSection = ["", "📈 <b>차트 변화</b> (일봉 종가 기준)", ...lines].join("\n");
+    } catch {
+      // 차트 점검 실패해도 브리핑은 보냄
+    }
+  }
+
   async function sendHoldings(itemsForMessage: AlertItem[]): Promise<Response | null> {
     if (itemsForMessage.length === 0) return null;
     const briefingItems = toBriefingItems(itemsForMessage);
@@ -645,7 +670,7 @@ export async function GET(req: NextRequest) {
       items: briefingItems,
       miniTrends,
     });
-    const send = await sendTelegramMessage(text);
+    const send = await sendTelegramMessage(text + chartSection);
     if (!send.ok) {
       return NextResponse.json({ error: send.error ?? "텔레그램 전송 실패" }, { status: 500 });
     }

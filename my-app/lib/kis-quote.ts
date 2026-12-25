@@ -723,3 +723,53 @@ export async function getKisEtfComponents(etfCode: string): Promise<KisEtfCompon
     return { items: [], diag: `KIS 호출 예외: ${e instanceof Error ? e.message : String(e)}`.slice(0, 160) };
   }
 }
+
+// ── 일봉 종가 시계열 (차트 변화 알림용) ──────────────────────────────────────
+
+/** 국내 종목·ETF 일봉 종가(오래된 순, 최대 약 100봉) — KIS 국내주식기간별시세(FHKST03010100). 실패 → null */
+export async function getKisKrDailyCloseSeries(code: string): Promise<number[] | null> {
+  let c = (code || "").trim().toUpperCase();
+  if (c.startsWith("KRX:")) c = c.slice(4);
+  else if (c.startsWith("KQ:")) c = c.slice(3);
+  if (/^[A-Z][0-9A-Z]{6}$/.test(c)) c = c.slice(1);
+  if (!/^[0-9][0-9A-Z]{5}$/.test(c) || !kisCredentialsConfigured()) return null;
+  const token = await getToken();
+  const ymd = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(d).replace(/-/g, "");
+  const end = ymd(new Date());
+  const start = ymd(new Date(Date.now() - 160 * 86400_000));
+  const url =
+    `${kisBaseUrl()}/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice` +
+    `?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=${encodeURIComponent(c)}` +
+    `&FID_INPUT_DATE_1=${start}&FID_INPUT_DATE_2=${end}&FID_PERIOD_DIV_CODE=D&FID_ORG_ADJ_PRC=0`;
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        authorization: `Bearer ${token}`,
+        appkey: kisAppKey(),
+        appsecret: kisAppSecret(),
+        tr_id: "FHKST03010100",
+        custtype: "P",
+      },
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const j = (await res.json()) as { output2?: Array<Record<string, unknown>> };
+    const rows = (j.output2 ?? [])
+      .map((o) => ({ d: String(o.stck_bsop_date ?? ""), c: moneyFloat(o.stck_clpr) }))
+      .filter((r) => /^\d{8}$/.test(r.d) && r.c > 0)
+      .sort((a, b) => a.d.localeCompare(b.d));
+    return rows.length > 0 ? rows.map((r) => r.c) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 미국 종목 일봉 종가(오래된 순, 수정주가, 최대 약 100봉). 실패 → null */
+export async function getKisUsDailyCloseSeries(symbol: string): Promise<number[] | null> {
+  const m = await getKisUsDailyCloses(symbol);
+  if (!m) return null;
+  return Object.keys(m)
+    .sort()
+    .map((k) => m[k]!);
+}
