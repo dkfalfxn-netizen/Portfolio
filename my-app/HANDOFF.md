@@ -52,3 +52,8 @@
 - 대형 `app/page.tsx` 일부는 섹션 컴포넌트로 분리됨
   - `components/liquidity-section.tsx`
   - `components/simulator-section.tsx`
+
+## Vercel 크론 메모 (2026-12, Pro 플랜 기준)
+- `vercel.json`의 `/api/alert/price-surge`(급등락 알림, `*/15 * * * *`)는 **Pro 전용**. 무료(Hobby) 플랜으로 바꾸면 하루 1회를 넘는 크론 때문에 배포가 거부되므로 이 줄을 먼저 지운다.
+- 일별 자산 기록(`/api/cron/daily-snapshot`, 16:05·17:05 KST)은 미국 종목을 **오늘(ET) 이전 마지막 정규장 종가**로 계산한다. 대시보드는 크론 기록이 없을 때만 채운다(onlyIfMissing).
+- 텔레그램 브리핑: 06:10(미국 마감, 해외 종목·정규장 종가) · 15:40(국장 마감) · 24:00(미국 개장 후).

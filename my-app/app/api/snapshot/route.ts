@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseAdmin } from "@/lib/supabase/admin";
 import { fetchPrices } from "@/lib/market-prices";
-import { getKisUsQuotes, getLastKisError, kisCredentialsConfigured } from "@/lib/kis-quote";
+import { getKisUsLastRegularCloses, getLastKisError, kisCredentialsConfigured } from "@/lib/kis-quote";
+import { toYahooSymbol } from "@/lib/finance-symbols";
 import { todayKST } from "@/lib/date-utils";
 import { notifySnapshotSkippedByTelegram, notifyCronHealthByTelegram, cronHealthLines } from "@/lib/snapshot-alert";
 
@@ -53,6 +54,40 @@ const FALLBACK_EUR_KRW = 1500;
  *
  * usedFallback=true 인 owner가 있으면 해당 owner의 가격이 stale일 수 있음.
  */
+/** 미국 동부 날짜 YYYY-MM-DD */
+function etTodayYmd(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+}
+
+/** Yahoo 일봉에서 오늘(ET) 이전 마지막 정규장 종가 — KIS 실패 시 보조 */
+async function fetchYahooLastRegularClose(symbol: string): Promise<number | null> {
+  try {
+    const res = await fetch(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(toYahooSymbol(symbol))}?interval=1d&range=10d`,
+      { cache: "no-store", headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(8000) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      chart?: { result?: Array<{ timestamp?: number[]; indicators?: { quote?: Array<{ close?: (number | null)[] }> } }> };
+    };
+    const r = data.chart?.result?.[0];
+    const ts = r?.timestamp ?? [];
+    const closes = r?.indicators?.quote?.[0]?.close ?? [];
+    const today = etTodayYmd();
+    let best: { ymd: string; c: number } | null = null;
+    for (let i = 0; i < ts.length; i++) {
+      const c = closes[i];
+      if (typeof c !== "number" || !Number.isFinite(c) || c <= 0) continue;
+      const ymd = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(ts[i]! * 1000));
+      if (ymd >= today) continue;
+      if (!best || ymd > best.ymd) best = { ymd, c };
+    }
+    return best?.c ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function calcOwnerValues(
   positions: Position[],
   cashByOwner: Record<string, CashEntry>,
@@ -72,36 +107,28 @@ async function calcOwnerValues(
   const symbols = [...new Set(positions.map((p) => p.symbol))];
   const { quotes, usdKrw: fetchedUsd, eurKrw: fetchedEur } = await fetchPrices(symbols);
 
-  // 미국 종목은 KIS 현재가로 덮어씀(대시보드와 동일 소스). KIS에 없는 종목만 Yahoo 값 유지.
+  // 미국 종목은 "오늘(ET) 이전 마지막 정규장 종가"로 계산 — 매일 같은 기준(공식 종가)으로 기록.
+  // (예전엔 그 순간의 KIS 현재가 = 한국 오후엔 데이장 가격이었고, 주말엔 금요일 새벽 데이장 가격에 멈춰
+  //  금요일 밤 정규장 움직임이 토·일 기록에서 빠졌다.)
+  // KIS 기간별시세 → 실패 종목은 Yahoo 일봉 종가. 둘 다 실패하면 저장 보류(usPriceMissing).
   const usSymbols = [...new Set(positions.filter((p) => p.currency === "USD").map((p) => p.symbol))];
-  if (usSymbols.length > 0 && kisCredentialsConfigured()) {
-    try {
-      const kis = await getKisUsQuotes(usSymbols);
-      for (const sym of usSymbols) {
-        const k = kis[sym.trim().toUpperCase()];
-        if (k && k.price > 0) quotes[sym] = { price: k.price, currency: "USD" };
+  for (const sym of usSymbols) delete quotes[sym]; // 실시간 값이 섞이지 않게
+  if (usSymbols.length > 0) {
+    let closes: Record<string, number> = {};
+    if (kisCredentialsConfigured()) {
+      try {
+        closes = await getKisUsLastRegularCloses(usSymbols);
+      } catch {
+        /* Yahoo 일봉으로 */
       }
-    } catch {
-      /* KIS 실패 시 Yahoo 값(없으면 currentPrice) 유지 */
+    }
+    for (const sym of usSymbols) {
+      const c = closes[sym.trim().toUpperCase()] ?? (await fetchYahooLastRegularClose(sym));
+      if (c && c > 0) quotes[sym] = { price: c, currency: "USD" };
     }
   }
 
   const isMissing = (sym: string) => !(typeof quotes[sym]?.price === "number" && quotes[sym]!.price! > 0);
-
-  // 빠진 종목은 잠시 후 KIS로 한 번 더 시도(일시적 호출 제한·토큰 갱신 대비)
-  const firstMissing = usSymbols.filter(isMissing);
-  if (firstMissing.length > 0 && kisCredentialsConfigured()) {
-    await new Promise((r) => setTimeout(r, 1500));
-    try {
-      const kis = await getKisUsQuotes(firstMissing);
-      for (const sym of firstMissing) {
-        const k = kis[sym.trim().toUpperCase()];
-        if (k && k.price > 0) quotes[sym] = { price: k.price, currency: "USD" };
-      }
-    } catch {
-      /* 무시 */
-    }
-  }
 
   const usPriceMissing = [
     ...new Set(

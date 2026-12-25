@@ -3,10 +3,29 @@
   "installCommand": "npm install",
   "buildCommand": "npm run build",
   "crons": [
-    { "path": "/api/cron/daily-snapshot", "schedule": "5 7 * * *" },
-    { "path": "/api/cron/daily-snapshot", "schedule": "5 8 * * *" },
-    { "path": "/api/alert/kakao-price-move?slot=0930", "schedule": "30 0 * * *" },
-    { "path": "/api/alert/kakao-price-move?slot=1400", "schedule": "0 5 * * *" },
-    { "path": "/api/alert/kakao-price-move?slot=2400", "schedule": "0 15 * * *" }
+    {
+      "path": "/api/cron/daily-snapshot",
+      "schedule": "5 7 * * *"
+    },
+    {
+      "path": "/api/cron/daily-snapshot",
+      "schedule": "5 8 * * *"
+    },
+    {
+      "path": "/api/alert/kakao-price-move?slot=0610",
+      "schedule": "10 21 * * *"
+    },
+    {
+      "path": "/api/alert/kakao-price-move?slot=1540",
+      "schedule": "40 6 * * *"
+    },
+    {
+      "path": "/api/alert/kakao-price-move?slot=2400",
+      "schedule": "0 15 * * *"
+    },
+    {
+      "path": "/api/alert/price-surge",
+      "schedule": "*/15 * * * *"
+    }
   ]
 }

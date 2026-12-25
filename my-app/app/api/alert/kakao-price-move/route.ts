@@ -158,6 +158,17 @@ async function fetchKisUsQuote(symbol: string): Promise<Quote | null> {
   }
 }
 
+/** 미국 정규장 종가 기준 시세(애프터장 가격 제외): KIS 현재체결가 = 당일 정규장 종가, base = 전일 종가 */
+async function fetchKisUsRegularCloseQuote(symbol: string): Promise<Quote | null> {
+  try {
+    const q = await getKisUsQuote(symbol.trim().toUpperCase(), { regularOnly: true });
+    if (!q || !(q.price > 0)) return null;
+    return { price: q.price, previousClose: q.prevClose > 0 ? q.prevClose : null };
+  } catch {
+    return null;
+  }
+}
+
 async function fetchQuoteForSymbol(input: string): Promise<Quote> {
   const s = input.trim().toUpperCase();
   if (isKrxCommodity(s)) return /^M040200/.test(s) ? fetchNaverGoldQuote() : { price: null, previousClose: null };
@@ -287,6 +298,10 @@ function normalizeCostPositions(raw: unknown): CostBasisPos[] {
 
 /** Cron 쿼리 ?slot= 과 DB briefing_slot 값 (한국 시간 발송 시각) */
 const BRIEFING_SLOT_LABELS: Record<string, string> = {
+  /** 미국 정규장 마감 직후 — 해외 종목만, 정규장 종가 기준 */
+  "0610": "06:10 KST · 미국 마감",
+  /** 국장 마감 직후 */
+  "1540": "15:40 KST · 국장 마감",
   /** 24:00 = 당일 자정 종료 시각 (= 익일 00:00 KST와 동일) */
   "0930": "09:30 KST",
   "1400": "14:00 KST",
@@ -336,7 +351,12 @@ export async function GET(req: NextRequest) {
   const slotLabel = BRIEFING_SLOT_LABELS[briefingSlot] ?? briefingSlot;
 
   const now = new Date();
-  if (isKstWeekend(now)) {
+  /** 06:10 미국 마감 브리핑: 해외 종목만, 시간외가 아닌 정규장 종가 기준 */
+  const usCloseSlot = briefingSlot === "0610";
+  // 06:10(미국 금요일 마감 = 한국 토요일)·24:00(미국 금요일 개장 = 한국 토요일 0시)은 한국 주말에도 보낸다.
+  // 종목별 영업일 판단(isMarketTradingDay)이 그날 장이 없는 시장을 걸러낸다.
+  const weekendAllowed = usCloseSlot || briefingSlot === "2400";
+  if (!weekendAllowed && isKstWeekend(now)) {
     return NextResponse.json({
       ok: true,
       skipped: true,
@@ -480,7 +500,10 @@ export async function GET(req: NextRequest) {
     const k = inputSymbol.trim().toUpperCase();
     const hit = quoteMemoBySymbol.get(k);
     if (hit !== undefined) return hit;
-    const q = await fetchQuoteForSymbol(inputSymbol);
+    const q =
+      usCloseSlot && marketGroupOfSymbol(inputSymbol) === "OVERSEAS"
+        ? ((await fetchKisUsRegularCloseQuote(inputSymbol)) ?? (await fetchQuoteForSymbol(inputSymbol)))
+        : await fetchQuoteForSymbol(inputSymbol);
     quoteMemoBySymbol.set(k, q);
     return q;
   }
@@ -508,6 +531,7 @@ export async function GET(req: NextRequest) {
       const symbol = ownerSymbol.split("::")[1] ?? "";
       if (!symbol) continue;
       const marketGroup = marketGroupOfSymbol(symbol);
+      if (usCloseSlot && marketGroup !== "OVERSEAS") continue; // 06:10엔 국장이 아직 안 열림
       if (!isMarketTradingDay(marketGroup, now)) continue;
       const dedupeKey = `${syncKey}:${ownerSymbol}:${dateKst}:${briefingSlot}`;
       if (sentSet.has(dedupeKey)) continue;

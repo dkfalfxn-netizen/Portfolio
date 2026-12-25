@@ -1985,7 +1985,9 @@ export default function Home() {
           void fetch("/api/snapshot", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sync_key: key, date: today, ownerValues, breakdownValues, totalValue }),
+            // onlyIfMissing: 서버 크론(16:05·17:05)이 미국 정규장 종가 기준으로 기록하는 값이 공식값.
+            // 대시보드는 실시간(데이장) 가격이라 기준이 다르므로, 크론 기록이 없을 때만 채운다.
+            body: JSON.stringify({ sync_key: key, date: today, ownerValues, breakdownValues, totalValue, onlyIfMissing: true }),
           }).then((r) => {
             if (r.ok) {
               safeSetItem(SNAPSHOT_PUSHED_DATE_KEY, today);

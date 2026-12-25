@@ -263,7 +263,10 @@ export async function getKisUsDailyCloses(symbol: string): Promise<Record<string
 }
 
 /** 미국 종목 1건 현재가. 현재 세션에 맞는 거래소 코드로 조회. 실패·미지원·시세없음 → null. */
-export async function getKisUsQuote(symbol: string): Promise<KisUsQuote | null> {
+export async function getKisUsQuote(
+  symbol: string,
+  opts: { regularOnly?: boolean } = {},
+): Promise<KisUsQuote | null> {
   const sym = (symbol || "").trim().toUpperCase();
   if (!sym || !kisCredentialsConfigured()) return null;
   const token = await getToken();
@@ -278,7 +281,7 @@ export async function getKisUsQuote(symbol: string): Promise<KisUsQuote | null> 
       if (r && r.last > 0) {
         lastGoodExcd.set(cacheKey, excd);
         // 프리·애프터: 현재체결가 API는 정규장 종가에 머문다 → 분봉의 최신 체결가로 대체
-        if (session === "regular") {
+        if (session === "regular" && !opts.regularOnly) {
           const ext = await getKisExtendedHoursQuote(token, sym, excd).catch(() => null);
           if (ext) return ext;
         }
@@ -334,6 +337,47 @@ async function getPrevRegularClose(token: string, sym: string, excd: string): Pr
   if (!best) return null;
   prevRegularCloseCache.set(`${excd}:${sym}`, { etDate: today, close: best.close });
   return best.close;
+}
+
+/**
+ * 미국 종목들의 "오늘(ET) 이전 마지막 정규장 종가" — 일별 자산 기록의 공식 기준가.
+ * 데이장·시간외 가격 대신 매일 같은 기준(정규장 종가)으로 기록하기 위함. 실패 종목은 생략.
+ */
+export async function getKisUsLastRegularCloses(symbols: string[]): Promise<Record<string, number>> {
+  const uniq = [...new Set(symbols.map((s) => (s || "").trim().toUpperCase()).filter(Boolean))];
+  const out: Record<string, number> = {};
+  if (uniq.length === 0 || !kisCredentialsConfigured()) return out;
+  const token = await getToken();
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const one = async (sym: string) => {
+    const known = lastGoodExcd.get(`regular:${sym}`);
+    const order = known ? [known, ...REGULAR_TRY_ORDER.filter((e) => e !== known)] : REGULAR_TRY_ORDER;
+    for (const excd of order) {
+      try {
+        const c = await getPrevRegularClose(token, sym, excd);
+        if (c && c > 0) {
+          lastGoodExcd.set(`regular:${sym}`, excd);
+          out[sym] = c;
+          return;
+        }
+      } catch {
+        // 다음 거래소
+      }
+    }
+  };
+  const run = async (list: string[]) => {
+    for (let i = 0; i < list.length; i += 4) {
+      if (i > 0) await sleep(150);
+      await Promise.all(list.slice(i, i + 4).map(one));
+    }
+  };
+  await run(uniq);
+  const missing = uniq.filter((s) => !out[s]);
+  if (missing.length > 0) {
+    await sleep(1100);
+    await run(missing);
+  }
+  return out;
 }
 
 /**
