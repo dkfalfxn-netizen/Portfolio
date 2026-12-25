@@ -645,9 +645,20 @@ export async function GET(req: NextRequest) {
         const g = marketGroupOfSymbol(it.symbol);
         if ((chartMarket === "US") === (g === "OVERSEAS")) nameBySym.set(it.symbol.trim().toUpperCase(), it.name);
       }
+      // 관심종목도 포함(보유하지 않은 것만 추가, "관심" 표시)
+      const watchOnly = new Set<string>();
+      for (const w of parseWatchlist(snap.watchlist)) {
+        const g = marketGroupOfSymbol(w.symbol);
+        if ((chartMarket === "US") !== (g === "OVERSEAS")) continue;
+        if (!isMarketTradingDay(g, now)) continue;
+        if (nameBySym.has(w.symbol)) continue;
+        nameBySym.set(w.symbol, w.name || w.symbol);
+        watchOnly.add(w.symbol);
+      }
       const scan = await scanChartEvents([...nameBySym.keys()], chartMarket);
       const lines = Object.entries(scan.events).map(([sym, evs]) => {
-        const label = chartMarket === "KR" ? (nameBySym.get(sym) ?? sym) : sym;
+        const base = chartMarket === "KR" ? (nameBySym.get(sym) ?? sym) : sym;
+        const label = watchOnly.has(sym) ? `${base}(관심)` : base;
         const mark = evs.every((e) => e.tone === "up") ? "🔺" : evs.every((e) => e.tone === "down") ? "🔻" : "↕️";
         return `${mark} ${escapeChartHtml(label)} — ${evs.map((e) => escapeChartHtml(e.label)).join(" · ")}`;
       });
