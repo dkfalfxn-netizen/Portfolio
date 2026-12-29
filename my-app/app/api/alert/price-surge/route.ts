@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseAdmin } from "@/lib/supabase/admin";
 import { getKisUsQuotes, kisCredentialsConfigured } from "@/lib/kis-quote";
 import { isKrxListedEquityCode } from "@/lib/finance-symbols";
+import { normalizeSymbolForAlert, sanitizeAlertThresholdsMap, symbolAlertKey } from "@/lib/alert-thresholds";
 import { isKrEquityTradingSessionDay, isUsEquityTradingSessionDay } from "@/lib/trading-calendar";
 import {
   SURGE_PORTFOLIO_START,
@@ -91,12 +92,21 @@ export async function GET(req: NextRequest) {
   const admin = createSupabaseAdmin();
   if (!admin) return NextResponse.json({ error: "Supabase 미설정" }, { status: 503 });
 
-  const { data: snap } = await admin
+  let snapRes = await admin
     .from("portfolio_snapshots")
-    .select("positions")
+    .select("positions, alert_thresholds_by_position")
     .eq("sync_key", alertKey)
     .maybeSingle();
+  if (snapRes.error) {
+    // 기준선 컬럼이 없는 옛 스키마 → 기본 기준만으로 동작
+    snapRes = (await admin.from("portfolio_snapshots").select("positions").eq("sync_key", alertKey).maybeSingle()) as typeof snapRes;
+  }
+  const snap = snapRes.data as { positions?: unknown; alert_thresholds_by_position?: unknown } | null;
   const positions = (Array.isArray(snap?.positions) ? snap.positions : []) as Position[];
+  // 종목별 급등락 기준(대시보드 종목별 합산 표의 「급」 칸): N → ±N%부터 N%p마다, 0 → 끄기
+  const thresholds = sanitizeAlertThresholdsMap(snap?.alert_thresholds_by_position);
+  const customSurge = (sym: string): number | undefined =>
+    thresholds[symbolAlertKey(normalizeSymbolForAlert(sym))]?.surgePct;
 
   // 직전 일별 기록: 총자산(포트폴리오 % 분모) + 환율
   const { data: lastRow } = await admin
@@ -186,10 +196,15 @@ export async function GET(req: NextRequest) {
   }
 
   const movers = rows
-    .filter((r) => prevTotal <= 0 || (r.valueKrw / prevTotal) * 100 >= SURGE_STOCK_MIN_WEIGHT_PCT)
+    .filter((r) => {
+      const c = customSurge(r.sym);
+      if (c !== undefined) return c > 0; // 직접 정한 종목은 비중과 무관
+      return prevTotal <= 0 || (r.valueKrw / prevTotal) * 100 >= SURGE_STOCK_MIN_WEIGHT_PCT;
+    })
     .sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct));
   for (const r of movers) {
-    const band = surgeBand(r.pct, SURGE_STOCK_START, SURGE_STOCK_STEP);
+    const c = customSurge(r.sym);
+    const band = c !== undefined ? surgeBand(r.pct, c, c) : surgeBand(r.pct, SURGE_STOCK_START, SURGE_STOCK_STEP);
     const d = dateFor(r.market);
     if (!shouldSendSurge(r.sym, band, sentByDate.get(d)!)) continue;
     const label = r.market === "KR" && r.name ? r.name : r.sym;
@@ -204,7 +219,7 @@ export async function GET(req: NextRequest) {
   const text = [
     `🚨 <b>급등락 알림</b> (${hhmm} KST · ${usOpen ? "미국장" : "국장"})`,
     ...lines,
-    `<i>기준: 종목 ±${SURGE_STOCK_START}%부터 ${SURGE_STOCK_STEP}%p마다 · 포트폴리오 ±${SURGE_PORTFOLIO_START}%부터 ${SURGE_PORTFOLIO_STEP}%p마다</i>`,
+    `<i>기준: 종목 ±${SURGE_STOCK_START}%부터 ${SURGE_STOCK_STEP}%p마다(종목별 설정 우선) · 포트폴리오 ±${SURGE_PORTFOLIO_START}%부터 ${SURGE_PORTFOLIO_STEP}%p마다</i>`,
     ...(host ? [`https://${esc(host)}`] : []),
   ].join("\n");
   const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {

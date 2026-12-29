@@ -16,7 +16,7 @@ export type HoldingsBySymbolSectionProps = {
   holdingsBySymbolSort: "name" | "valueKrw" | "pnlPct" | "pnlKrw" | "owners";
   holdingsBySymbolView: "ticker" | "chartGroup";
   holdingsSymbolGrandTotals: { valueKrw: number; costKrw: number; pnlKrw: number; pnlPct: number | null; };
-  patchSymbolAlertPct: (symbolKeys: string[], field: "takeProfitReturnPct" | "stopLossReturnPct", value: number | undefined) => void;
+  patchSymbolAlertPct: (symbolKeys: string[], field: "takeProfitReturnPct" | "stopLossReturnPct" | "surgePct", value: number | undefined) => void;
   saveAllAlertThresholds: () => Promise<void>;
   savingAlertAll: boolean;
   setHoldingsBySymbolSort: Dispatch<SetStateAction<"name" | "valueKrw" | "pnlPct" | "pnlKrw" | "owners">>;
@@ -325,6 +325,51 @@ export function HoldingsBySymbolSection({
                                               }
                                             >
                                               -{pct}%
+                                            </button>
+                                          ))}
+                                        </div>
+                                      </div>
+                                      <span
+                                        className="pt-1 text-[10px] font-medium text-muted-foreground"
+                                        title="급등락 알림 기준(전일 대비). 비우면 기본(±5%부터 3%p마다, 비중 1% 이상), 끄기 = 이 종목 알림 안 받음"
+                                      >
+                                        급
+                                      </span>
+                                      <div className="min-w-0 space-y-1">
+                                        <input
+                                          type="number"
+                                          step="any"
+                                          min={0}
+                                          inputMode="decimal"
+                                          aria-label={`${row.displaySymbol} 급등락 알림 기준 퍼센트`}
+                                          className={inp}
+                                          placeholder="기본 5"
+                                          value={ar.surgePct ?? ""}
+                                          onChange={(e) => {
+                                            const n = parseNum(e.target.value);
+                                            patchSymbolAlertPct(
+                                              syms,
+                                              "surgePct",
+                                              n === undefined ? undefined : Math.abs(n),
+                                            );
+                                          }}
+                                        />
+                                        <div className="flex gap-0.5">
+                                          {[3, 5, 7, 0].map((pct) => (
+                                            <button
+                                              key={`agg-sg-${row.key}-${pct}`}
+                                              type="button"
+                                              className={alertPctPresetBtnClass(ar.surgePct === pct)}
+                                              title={pct === 0 ? "이 종목 급등락 알림 끄기" : `±${pct}%부터 ${pct}%p마다`}
+                                              onClick={() =>
+                                                patchSymbolAlertPct(
+                                                  syms,
+                                                  "surgePct",
+                                                  ar.surgePct === pct ? undefined : pct,
+                                                )
+                                              }
+                                            >
+                                              {pct === 0 ? "끄기" : `±${pct}`}
                                             </button>
                                           ))}
                                         </div>

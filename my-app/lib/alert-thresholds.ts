@@ -7,6 +7,8 @@ export type AlertRule = {
   stopLossPrice?: number;
   takeProfitReturnPct?: number;
   stopLossReturnPct?: number;
+  /** 급등락 알림 기준 %(티커 공통 키에만). 처음 ±N%, 이후 N%p마다. 0 = 이 종목 급등락 알림 끄기. 없으면 기본 기준 */
+  surgePct?: number;
 };
 
 export type AlertThresholdsByKey = Record<string, AlertRule>;
@@ -43,6 +45,9 @@ function sanitizeSymbolPctRule(raw: unknown): AlertRule | null {
   }
   if (normalized.stopLossReturnPct !== undefined) {
     out.stopLossReturnPct = normalized.stopLossReturnPct;
+  }
+  if (normalized.surgePct !== undefined) {
+    out.surgePct = normalized.surgePct;
   }
   return Object.keys(out).length > 0 ? out : null;
 }
@@ -106,6 +111,8 @@ function normalizeRulePart(rule: AlertRule): AlertRule {
   if (sl !== undefined) out.stopLossPrice = sl;
   if (tpr !== undefined) out.takeProfitReturnPct = tpr;
   if (slr !== undefined) out.stopLossReturnPct = slr;
+  const sg = parseOptFinite(rule.surgePct);
+  if (sg !== undefined && sg >= 0 && sg <= 50) out.surgePct = sg;
   return out;
 }
 

@@ -250,7 +250,7 @@ export default function Home() {
   const patchSymbolAlertPct = useCallback(
     (
       symbolKeys: string[],
-      field: "takeProfitReturnPct" | "stopLossReturnPct",
+      field: "takeProfitReturnPct" | "stopLossReturnPct" | "surgePct",
       value: number | undefined,
     ) => {
       if (symbolKeys.length === 0) return;
@@ -265,7 +265,9 @@ export default function Home() {
             cur[field] = value;
           }
           const empty =
-            cur.takeProfitReturnPct === undefined && cur.stopLossReturnPct === undefined;
+            cur.takeProfitReturnPct === undefined &&
+            cur.stopLossReturnPct === undefined &&
+            cur.surgePct === undefined;
           if (empty) delete next[storageKey];
           else next[storageKey] = cur;
           const suffix = `::${sym}`;
