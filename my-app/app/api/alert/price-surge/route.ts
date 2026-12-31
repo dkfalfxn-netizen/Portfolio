@@ -21,11 +21,11 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 /**
- * 급등락 알림 — 15분마다(Vercel Pro 크론) 장중에만 확인, 기준(lib/price-surge.ts)을 넘으면 텔레그램.
+ * 급등락 알림 — 5분마다(Vercel Pro 크론) 장중에만 확인, 기준(lib/price-surge.ts)을 넘으면 텔레그램.
  *  - 국장 09:00~15:30 KST, 미국 정규장 09:30~16:00 ET (휴장일 제외). 그 외 시간엔 시세 조회 없이 종료.
  *  - 대상: TELEGRAM_ALERT_SYNC_KEY 포트폴리오.
  *  - 중복 방지: price_move_alert_logs(briefing_slot = "surge"), 날짜 = 그 시장의 거래일.
- *  ⚠️ 15분 주기 크론은 Vercel Pro 전용. 무료(Hobby) 플랜으로 바꾸면 vercel.json에서 이 크론을 빼야 배포된다.
+ *  ⚠️ 5분 주기 크론은 Vercel Pro 전용. 무료(Hobby) 플랜으로 바꾸면 vercel.json에서 이 크론을 빼야 배포된다.
  */
 
 type Position = { symbol: string; name?: string; quantity: number; currency: "USD" | "EUR" | "KRW" };
