@@ -594,7 +594,7 @@ export function buildTelegramBriefingHtml(opts: {
     ownerTotalReturns,
   } = opts;
 
-  const cronFooter = "<i>📡 자동(KST): 01:00 · 09:30 · 12:00 · 15:40 · 23:00</i>";
+  const cronFooter = "<i>📡 자동(KST): 06:10 · 15:40 · 24:00</i>";
 
   // 전체 총 수익률(평가손익률) — 보유자별 합산. ownerTotalReturns가 있으면 일일 대신 이 값 사용
   const overallTotal = (() => {
