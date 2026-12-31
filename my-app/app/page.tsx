@@ -4439,7 +4439,7 @@ export default function Home() {
             aria-hidden={activeTopNav !== "section-telegram"}
           >
           {/* 텔레그램 가격 변동 알림 섹션 */}
-          <TelegramAlertSection handleTelegramTest={handleTelegramTest} telegramTestBusy={telegramTestBusy} telegramTestResult={telegramTestResult} />
+          <TelegramAlertSection handleTelegramTest={handleTelegramTest} telegramTestBusy={telegramTestBusy} telegramTestResult={telegramTestResult} syncKey={cloudSyncKey} />
           </div>
 
           <div
